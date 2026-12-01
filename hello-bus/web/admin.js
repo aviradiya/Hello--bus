@@ -34,7 +34,7 @@ function load(){
 function render(){
   document.documentElement.lang='gu';
   if(!S.authed){
-    app.innerHTML='<header class="top"><h1>હેલો બસ એડમિન</h1><small>લૉગિન</small></header>'+
+    app.innerHTML='<header class="top"><h1>હેલો બસ એડમિન</h1><small>લૉગિન</small><a href="admin-cancellations.html">રદ અને રિફંડ</a></header>'+
     '<section class="panel"><h2>એડમિન લૉગિન</h2><form class="form" onsubmit="return false"><div class="field"><label for="k">એડમિન API કી</label><input id="k" type="password" autocomplete="current-password" value="'+esc(S.key)+'"></div>'+
     '<button class="btn" data-act="login" type="button">'+(S.loading?'રાહ જુઓ…':'લૉગિન')+'</button></form>'+
     (S.msg?'<p class="msg '+S.kind+'" role="alert">'+esc(S.msg)+'</p>':'')+'</section>';
@@ -45,7 +45,7 @@ function render(){
   var msg=S.msg?'<p class="msg '+S.kind+'" role="status">'+esc(S.msg)+'</p>':'';
   var bar='<div class="row" style="margin-bottom:12px"><button class="ghost" data-act="refresh">તાજું કરો</button><button class="ghost" data-act="logout">બહાર નીકળો</button></div>';
   var inner=S.tab==='ops'?opsView():S.tab==='places'?placesView():payView();
-  app.innerHTML='<header class="top"><h1>હેલો બસ એડમિન</h1><small>'+S.list.length+' ચુકવણી બાકી</small></header>'+
+  app.innerHTML='<header class="top"><h1>હેલો બસ એડમિન</h1><small>'+S.list.length+' ચુકવણી બાકી</small><a href="admin-cancellations.html">રદ અને રિફંડ</a></header>'+
   '<section class="panel">'+bar+'<div class="filters">'+tabs+'</div>'+inner+msg+'</section>';
 }
 function payView(){

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://localhost/hellobus")
 DEMO_MODE = os.environ.get("DEMO_MODE", "") == "1"   # lets the site confirm bookings without a payment
 LOCK_MINUTES = 8
+MAX_ACTIVE_BOOKINGS_PER_PHONE = 3
 
 def _expiry_loop():
     """Every minute, free seats whose hold ran out and close payments nobody verified."""
@@ -51,6 +52,17 @@ def _check_key(env_name: str, given: str):
     expected = os.environ.get(env_name, "")
     if not expected or not secrets.compare_digest(given, expected):
         raise HTTPException(401, "invalid api key")
+
+
+def verify_booking_token(booking_id: str, given: str):
+    if not isinstance(given, str) or not given:
+        raise HTTPException(401, "booking access token required")
+    digest = hashlib.sha256(given.encode()).hexdigest()
+    with db() as conn:
+        row = conn.execute("SELECT booking_token_hash FROM bookings WHERE id = %s", (booking_id,)).fetchone()
+    if not row or not row["booking_token_hash"] or not secrets.compare_digest(row["booking_token_hash"], digest):
+        raise HTTPException(403, "invalid booking access token")
+    return True
 
 
 def operator_id_for_key(given: str):
@@ -148,8 +160,36 @@ class LockRequest(BaseModel):
 def lock_seats(req: LockRequest):
     """Atomically lock seats. If any seat is taken, nothing is locked (409)."""
     until = datetime.now(timezone.utc) + timedelta(minutes=LOCK_MINUTES)
+    booking_token = secrets.token_urlsafe(32)
+    booking_token_hash = hashlib.sha256(booking_token.encode()).hexdigest()
     with db() as conn:
         with conn.transaction():
+            # Limit simultaneous unpaid seat holds for one phone number. Serialize
+            # same-phone requests so parallel calls cannot bypass the limit.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                         (req.passenger_phone,))
+            active = conn.execute(
+                """SELECT count(*) AS n FROM bookings b
+                   WHERE b.passenger_phone = %s
+                     AND b.status IN ('pending', 'payment_submitted')
+                     AND EXISTS (
+                       SELECT 1 FROM trip_seats s
+                       WHERE s.booking_id = b.id AND s.status = 'locked' AND s.locked_until > now()
+                     )""",
+                (req.passenger_phone,),
+            ).fetchone()["n"]
+            if active >= MAX_ACTIVE_BOOKINGS_PER_PHONE:
+                raise HTTPException(429, "too many active booking holds for this phone number")
+            # Do not trust the public search UI: callers can invoke this endpoint directly.
+            # Lock the trip row so its status/departure cannot change during seat allocation.
+            trip = conn.execute(
+                "SELECT status, departs_at FROM trips WHERE id = %s FOR UPDATE",
+                (req.trip_id,),
+            ).fetchone()
+            if not trip:
+                raise HTTPException(404, "trip not found")
+            if trip["status"] != "scheduled" or trip["departs_at"] <= datetime.now(timezone.utc):
+                raise HTTPException(409, "this trip is not available for booking")
             seg_fare = None
             if (req.from_place_id is None) != (req.to_place_id is None):
                 raise HTTPException(422, "give both from_place_id and to_place_id")
@@ -167,10 +207,10 @@ def lock_seats(req: LockRequest):
                 seg_fare = seg["fare"]
             booking = conn.execute(
                 """INSERT INTO bookings (trip_id, passenger_name, passenger_phone,
-                                         board_point_id, drop_point_id, from_place_id, to_place_id, amount)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,0) RETURNING id""",
+                                         board_point_id, drop_point_id, from_place_id, to_place_id, amount, booking_token_hash)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,0,%s) RETURNING id""",
                 (req.trip_id, req.passenger_name, req.passenger_phone,
-                 req.board_point_id, req.drop_point_id, req.from_place_id, req.to_place_id),
+                 req.board_point_id, req.drop_point_id, req.from_place_id, req.to_place_id, booking_token_hash),
             ).fetchone()
             locked = conn.execute(
                 """UPDATE trip_seats
@@ -186,15 +226,16 @@ def lock_seats(req: LockRequest):
             amount = seg_fare * len(locked) if seg_fare is not None else sum(r["price"] for r in locked)
             conn.execute("UPDATE bookings SET amount = %s, seat_nos = %s WHERE id = %s",
                          (amount, sorted(r["seat_no"] for r in locked), booking["id"]))
-    return {"booking_id": booking["id"], "amount": amount, "lock_expires_at": until}
+    return {"booking_id": booking["id"], "booking_token": booking_token, "amount": amount, "lock_expires_at": until}
 
 
 @app.post("/bookings/{booking_id}/demo-confirm")
-def demo_confirm(booking_id: str):
+def demo_confirm(booking_id: str, x_booking_token: str = Header(default="", alias="X-Booking-Token")):
     """Testing only (DEMO_MODE=1): confirms a locked booking with no payment.
     Real bookings use the UPI flow in payments_api.py."""
     if not DEMO_MODE:
         raise HTTPException(404, "not found")
+    verify_booking_token(booking_id, x_booking_token)
     with db() as conn:
         with conn.transaction():
             b = conn.execute("SELECT status, amount, seat_nos FROM bookings WHERE id = %s FOR UPDATE",
@@ -278,7 +319,9 @@ from operator_api import router as operator_router  # noqa: E402
 from places_api import router as places_router  # noqa: E402
 from payments_api import router as payments_router, admin_router as payments_admin_router  # noqa: E402
 from admin_api import router as admin_router  # noqa: E402
+from customer_otp_api import router as customer_otp_router  # noqa: E402
 
+app.include_router(customer_otp_router)
 app.include_router(operator_router)
 app.include_router(places_router)
 app.include_router(payments_router)

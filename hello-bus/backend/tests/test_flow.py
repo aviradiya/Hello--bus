@@ -91,42 +91,66 @@ threads = [threading.Thread(target=racer, args=(i,)) for i in range(10)]
 [t.start() for t in threads]; [t.join() for t in threads]
 check(results.count("won") == 1 and results.count(409) == 9, "10 people race for one seat: exactly one wins")
 
+# ---- simultaneous unpaid booking hold limit ----
+free_seats = q("SELECT seat_no FROM trip_seats WHERE trip_id=%s AND status='available' ORDER BY seat_no LIMIT 4",
+               (trip["trip_id"],))
+hold_seats = [x["seat_no"] for x in free_seats]
+phone_holds = [lock(trip["trip_id"], [seat], phone="9333333333") for seat in hold_seats[:3]]
+check(len(phone_holds) == 3, "one phone can create up to three active unpaid holds")
+check(expect(429, lock, trip["trip_id"], [hold_seats[3]], phone="9333333333"),
+      "fourth simultaneous unpaid hold for same phone is refused")
+with main.db() as conn:
+    conn.execute("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = ANY(%s)",
+                 ([x["booking_id"] for x in phone_holds],))
+main.release_expired_locks()
+check(q("SELECT count(*) AS n FROM bookings WHERE passenger_phone='9333333333' AND status='expired'")[0]["n"] == 3,
+      "test holds expire and release seats cleanly")
+
 # ---- UPI payment flow ----
-info = pay.pay_info(b1["booking_id"])
+check(expect(401, pay.pay_info, b1["booking_id"]), "booking UUID alone cannot access payment info")
+check(expect(403, pay.pay_info, b1["booking_id"], x_booking_token="wrong-token"), "wrong booking token is refused")
+check(expect(401, pay.submit_utr, b1["booking_id"], pay.UtrIn(utr="123456789012")), "UTR submission requires booking token")
+check(expect(403, pay.submit_utr, b1["booking_id"], pay.UtrIn(utr="123456789012"), x_booking_token="wrong-token"), "UTR submission rejects wrong booking token")
+check(expect(401, pay.booking_status, b1["booking_id"]), "booking status requires booking token")
+check(expect(403, pay.booking_status, b1["booking_id"], x_booking_token="wrong-token"), "booking status rejects wrong booking token")
+with main.db() as conn:
+    stored_hash = conn.execute("SELECT booking_token_hash FROM bookings WHERE id=%s", (b1["booking_id"],)).fetchone()["booking_token_hash"]
+check(stored_hash != b1["booking_token"] and len(b1["booking_token"]) >= 40, "raw booking token is not stored")
+info = pay.pay_info(b1["booking_id"], x_booking_token=b1["booking_token"])
 check(info["upi_link"].startswith("upi://pay?pa=test%40upi") and "am=%d.00" % b1["amount"] in info["upi_link"], "UPI link has VPA and exact amount")
 check(expect(422 if False else 404, pay.pay_info, "not-a-uuid"), "bad booking id is 404")
-check(expect(409, main.demo_confirm, "00000000-0000-0000-0000-000000000000"), "demo confirm needs a pending booking")
-pay.submit_utr(b1["booking_id"], pay.UtrIn(utr="123456789012"))
-check(pay.booking_status(b1["booking_id"])["status"] == "payment_submitted", "status after UTR")
+check(expect(401, main.demo_confirm, "00000000-0000-0000-0000-000000000000"), "demo confirm requires a booking token")
+pay.submit_utr(b1["booking_id"], pay.UtrIn(utr="123456789012"), x_booking_token=b1["booking_token"])
+check(pay.booking_status(b1["booking_id"], x_booking_token=b1["booking_token"])["status"] == "payment_submitted", "status after UTR")
 b2 = lock(trip["trip_id"], ["2A"], phone="9000000001")
-check(expect(409, pay.submit_utr, b2["booking_id"], pay.UtrIn(utr="123456789012")), "same UTR cannot be used twice")
+check(expect(409, pay.submit_utr, b2["booking_id"], pay.UtrIn(utr="123456789012"), x_booking_token=b2["booking_token"]), "same UTR cannot be used twice")
 check(len(pay.pending()) >= 1, "admin sees the payment")
 pid = pay.pending()[0]["id"]
 res = pay.verify(pid)
 check(res["pnr"].startswith("HB1"), "verify issues a ticket number")
-check(pay.booking_status(b1["booking_id"])["status"] == "confirmed", "booking confirmed")
+check(pay.booking_status(b1["booking_id"], x_booking_token=b1["booking_token"])["status"] == "confirmed", "booking confirmed")
 check(q("SELECT status FROM trip_seats WHERE trip_id=%s AND seat_no='1A'", (trip["trip_id"],))[0]["status"] == "booked", "seat is booked")
 check(expect(404, pay.verify, pid), "cannot verify twice")
 check(expect(409, lock, trip["trip_id"], ["1A"]), "booked seat cannot be locked")
 
 # ---- reject frees seats ----
-pay.submit_utr(b2["booking_id"], pay.UtrIn(utr="999999999999"))
+pay.submit_utr(b2["booking_id"], pay.UtrIn(utr="999999999999"), x_booking_token=b2["booking_token"])
 pay.reject(pay.pending()[0]["id"])
 check(q("SELECT status FROM trip_seats WHERE trip_id=%s AND seat_no='2A'", (trip["trip_id"],))[0]["status"] == "available", "reject frees seat")
-check(pay.booking_status(b2["booking_id"])["status"] == "expired", "rejected booking is closed")
+check(pay.booking_status(b2["booking_id"], x_booking_token=b2["booking_token"])["status"] == "expired", "rejected booking is closed")
 
 # ---- phone limit on unverified payments ----
 for i, utr in enumerate(["111111111111", "222222222222"]):
     b = lock(trip["trip_id"], ["4%s" % "AB"[i]], phone="9111111111")
-    pay.submit_utr(b["booking_id"], pay.UtrIn(utr=utr))
+    pay.submit_utr(b["booking_id"], pay.UtrIn(utr=utr), x_booking_token=b["booking_token"])
 b = lock(trip["trip_id"], ["4C"], phone="9111111111")
-check(expect(429, pay.submit_utr, b["booking_id"], pay.UtrIn(utr="333333333333")), "3rd open payment from one phone is refused")
+check(expect(429, pay.submit_utr, b["booking_id"], pay.UtrIn(utr="333333333333"), x_booking_token=b["booking_token"]), "3rd open payment from one phone is refused")
 
 # ---- lock expiry job ----
 q("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = %s", (b["booking_id"],)) if False else None
 with main.db() as conn:
     conn.execute("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = %s", (b["booking_id"],))
-check(expect(409, pay.pay_info, b["booking_id"]), "expired hold cannot be paid")
+check(expect(409, pay.pay_info, b["booking_id"], x_booking_token=b["booking_token"]), "expired hold cannot be paid")
 freed = main.release_expired_locks()
 check(freed >= 1, "expiry job frees seats")
 check(q("SELECT status FROM bookings WHERE id=%s", (b["booking_id"],))[0]["status"] == "expired", "expired booking closed")
@@ -143,7 +167,36 @@ check(expect(409, main.cancel, b1["booking_id"], x_api_key="demo-operator-1"), "
 
 # ---- demo confirm (testing mode) ----
 d = lock(trip["trip_id"], ["5A"], phone="9222222222")
-check(main.demo_confirm(d["booking_id"])["pnr"].startswith("HB"), "demo confirm works in DEMO_MODE")
+check(main.demo_confirm(d["booking_id"], x_booking_token=d["booking_token"])["pnr"].startswith("HB"), "demo confirm works in DEMO_MODE")
+
+# ---- customer cancellation review and manual refund ledger ----
+with main.db() as conn:
+    conn.execute("INSERT INTO payments (booking_id, amount, status) VALUES (%s,%s,'verified')",
+                 (d["booking_id"], d["amount"]))
+    cancel_req = conn.execute(
+        """INSERT INTO customer_cancellation_requests (booking_id, customer_phone, reason)
+           VALUES (%s,%s,%s) RETURNING id""",
+        (d["booking_id"], "9222222222", "test cancellation"),
+    ).fetchone()
+queue = adm.list_customer_cancellations()
+check(any(str(x["request_id"]) == str(cancel_req["id"]) for x in queue),
+      "admin sees pending customer cancellation")
+approved = adm.approve_customer_cancellation(str(cancel_req["id"]), adm.CancellationDecisionIn(note="approved in test"))
+check(approved["status"] == "approved" and approved["booking_status"] == "cancelled",
+      "admin approval cancels confirmed booking")
+check(approved["refund_status"] == "pending_manual" and approved["refund_amount"] == d["amount"] * 90 // 100,
+      "approval creates manual refund for verified payment only")
+check(q("SELECT status FROM trip_seats WHERE booking_id=%s", (d["booking_id"],))[0]["status"] == "available",
+      "approved cancellation releases seats")
+refund_row = adm.list_customer_refunds()[0]
+marked = adm.mark_customer_refund_completed(
+    str(refund_row["refund_id"]),
+    adm.RefundCompletionIn(payment_reference="TEST-REF-1234", note="test only; no transfer"),
+)
+check(marked["status"] == "marked_refunded", "admin can record externally completed refund")
+check(expect(409, adm.mark_customer_refund_completed, str(refund_row["refund_id"]),
+             adm.RefundCompletionIn(payment_reference="TEST-REF-1234")),
+      "refund cannot be marked completed twice")
 
 # ---- operator panel API ----
 me = op.me(1)

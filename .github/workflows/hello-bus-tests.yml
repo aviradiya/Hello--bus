@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "hello-bus/backend/**"
+      - "hello-bus/web/**"
       - "hello-bus/docker-compose*.yml"
       - "hello-bus/.env.example"
       - "hello-bus/README.md"
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - "hello-bus/backend/**"
+      - "hello-bus/web/**"
       - ".github/workflows/hello-bus-tests.yml"
   workflow_dispatch:
 
@@ -49,13 +51,37 @@ jobs:
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/schema.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/places.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/seed.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/migrations/20261201_customer_otp_foundation.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/migrations/20261201_customer_otp_sessions.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/migrations/20261201_customer_cancellation_requests.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/migrations/20261201_admin_cancellation_refunds.sql
+      - name: Test OTP security primitives
+        working-directory: hello-bus/backend
+        run: PYTHONPATH=. python tests/test_otp_service.py
+      - name: Test SMS provider boundary (fake provider only)
+        working-directory: hello-bus/backend
+        run: PYTHONPATH=. python tests/test_sms_provider.py
+      - name: Test customer OTP API (fake provider only)
+        working-directory: hello-bus/backend
+        run: PYTHONPATH=. python tests/test_customer_otp_api.py
       - name: Run backend flow checks
         working-directory: hello-bus/backend
         run: python tests/test_flow.py
       - name: Compile Python files
         run: python -m compileall -q hello-bus/backend
       - name: Check customer website JavaScript syntax
-        run: node --check hello-bus/web/app.js && node --check hello-bus/web/config.js
+        run: node --check hello-bus/web/app.js && node --check hello-bus/web/config.js && node --check hello-bus/web/otp-autofill.js && node --check hello-bus/web/admin.js && node --check hello-bus/web/admin-cancellations.js
+      - name: Install Playwright browser test
+        run: |
+          npm install --prefix /tmp/hellobus-playwright playwright
+          /tmp/hellobus-playwright/node_modules/.bin/playwright install --with-deps chromium
+      - name: Test customer booking recovery in Chromium
+        run: |
+          python -m http.server 8080 --directory hello-bus/web >/tmp/hellobus-web.log 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID" EXIT
+          sleep 2
+          NODE_PATH=/tmp/hellobus-playwright/node_modules node hello-bus/web/tests/booking-recovery.e2e.cjs
       - name: Validate Docker Compose configuration
         working-directory: hello-bus
         run: |
