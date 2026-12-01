@@ -319,7 +319,9 @@ from operator_api import router as operator_router  # noqa: E402
 from places_api import router as places_router  # noqa: E402
 from payments_api import router as payments_router, admin_router as payments_admin_router  # noqa: E402
 from admin_api import router as admin_router  # noqa: E402
+from customer_otp_api import router as customer_otp_router  # noqa: E402
 
+app.include_router(customer_otp_router)
 app.include_router(operator_router)
 app.include_router(places_router)
 app.include_router(payments_router)
