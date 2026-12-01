@@ -60,8 +60,15 @@ function recoverBookingSession(){
       clearBookingSession();resetPick();S.view='results';S.loading=false;
       S.err=L('આ બુકિંગની સમયમર્યાદા પૂરી થઈ ગઈ છે. નવી બુકિંગ કરો.','This booking has expired. Please start a new booking.');render();
     }
-  }).catch(function(){
-    S.loading=false;S.view='results';S.err=L('બુકિંગ પાછું મેળવવા ઇન્ટરનેટ તપાસીને ફરી પેજ ખોલો.','Check your internet and reload to restore this booking.');render();
+  }).catch(function(e){
+    S.loading=false;S.view='results';
+    if(e&&(e.status===401||e.status===403||e.status===404)){
+      resetPick();
+      S.err=L('બુકિંગ સત્ર અમાન્ય અથવા ઉપલબ્ધ નથી. કૃપા કરીને નવી બુકિંગ કરો.','This booking session is invalid or unavailable. Please start a new booking.');
+    }else{
+      S.err=L('બુકિંગ પાછું મેળવવા ઇન્ટરનેટ તપાસીને ફરી પેજ ખોલો.','Check your internet and reload to restore this booking.');
+    }
+    render();
   });
   return true;
 }
