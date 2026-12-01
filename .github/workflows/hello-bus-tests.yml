@@ -4,6 +4,9 @@ on:
   push:
     paths:
       - "hello-bus/backend/**"
+      - "hello-bus/docker-compose*.yml"
+      - "hello-bus/.env.example"
+      - "hello-bus/README.md"
       - ".github/workflows/hello-bus-tests.yml"
   pull_request:
     paths:
@@ -51,3 +54,9 @@ jobs:
         run: python tests/test_flow.py
       - name: Compile Python files
         run: python -m compileall -q hello-bus/backend
+      - name: Validate Docker Compose configuration
+        working-directory: hello-bus
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml config --quiet
