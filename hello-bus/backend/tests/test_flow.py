@@ -94,6 +94,10 @@ check(results.count("won") == 1 and results.count(409) == 9, "10 people race for
 # ---- UPI payment flow ----
 check(expect(401, pay.pay_info, b1["booking_id"]), "booking UUID alone cannot access payment info")
 check(expect(403, pay.pay_info, b1["booking_id"], x_booking_token="wrong-token"), "wrong booking token is refused")
+check(expect(401, pay.submit_utr, b1["booking_id"], pay.UtrIn(utr="123456789012")), "UTR submission requires booking token")
+check(expect(403, pay.submit_utr, b1["booking_id"], pay.UtrIn(utr="123456789012"), x_booking_token="wrong-token"), "UTR submission rejects wrong booking token")
+check(expect(401, pay.booking_status, b1["booking_id"]), "booking status requires booking token")
+check(expect(403, pay.booking_status, b1["booking_id"], x_booking_token="wrong-token"), "booking status rejects wrong booking token")
 with main.db() as conn:
     stored_hash = conn.execute("SELECT booking_token_hash FROM bookings WHERE id=%s", (b1["booking_id"],)).fetchone()["booking_token_hash"]
 check(stored_hash != b1["booking_token"] and len(b1["booking_token"]) >= 40, "raw booking token is not stored")
