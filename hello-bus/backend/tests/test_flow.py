@@ -131,7 +131,7 @@ check(expect(429, pay.submit_utr, b["booking_id"], pay.UtrIn(utr="333333333333")
 q("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = %s", (b["booking_id"],)) if False else None
 with main.db() as conn:
     conn.execute("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = %s", (b["booking_id"],))
-check(expect(409, pay.pay_info, b["booking_id"]), "expired hold cannot be paid")
+check(expect(409, pay.pay_info, b["booking_id"], x_booking_token=b["booking_token"]), "expired hold cannot be paid")
 freed = main.release_expired_locks()
 check(freed >= 1, "expiry job frees seats")
 check(q("SELECT status FROM bookings WHERE id=%s", (b["booking_id"],))[0]["status"] == "expired", "expired booking closed")
