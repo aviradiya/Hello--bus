@@ -13,7 +13,10 @@ docker-compose.yml   db + api + web in one command
 ## Run
 
 ```bash
+cp .env.example .env              # set unique strong secrets and your business UPI ID
 docker compose up --build        # site http://localhost:8080, API docs http://localhost:8000/docs
+# Demo data is optional and must never be enabled on production:
+docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build
 ```
 
 Without Docker: create a Postgres database, run `schema.sql`, `places.sql`, `seed.sql` (demo data), then
