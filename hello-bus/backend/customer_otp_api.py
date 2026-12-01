@@ -9,7 +9,7 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from main import db
@@ -167,13 +167,13 @@ def require_customer_session(authorization: str = "") -> str:
 
 
 @router.get("/me")
-def customer_me(authorization: str = ""):
+def customer_me(authorization: str = Header(default="", alias="Authorization")):
     phone = require_customer_session(authorization)
     return {"verified": True, "phone": phone}
 
 
 @router.get("/bookings")
-def customer_bookings(authorization: str = ""):
+def customer_bookings(authorization: str = Header(default="", alias="Authorization")):
     """Return only bookings belonging to the phone verified in this session."""
     phone = require_customer_session(authorization)
     with db() as conn:
@@ -194,7 +194,7 @@ def customer_bookings(authorization: str = ""):
 
 
 @router.post("/logout")
-def customer_logout(authorization: str = ""):
+def customer_logout(authorization: str = Header(default="", alias="Authorization")):
     """Revoke the current session; the opaque token is never stored in plaintext."""
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token:
