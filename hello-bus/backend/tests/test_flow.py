@@ -91,6 +91,21 @@ threads = [threading.Thread(target=racer, args=(i,)) for i in range(10)]
 [t.start() for t in threads]; [t.join() for t in threads]
 check(results.count("won") == 1 and results.count(409) == 9, "10 people race for one seat: exactly one wins")
 
+# ---- simultaneous unpaid booking hold limit ----
+free_seats = q("SELECT seat_no FROM trip_seats WHERE trip_id=%s AND status='available' ORDER BY seat_no LIMIT 4",
+               (trip["trip_id"],))
+hold_seats = [x["seat_no"] for x in free_seats]
+phone_holds = [lock(trip["trip_id"], [seat], phone="9333333333") for seat in hold_seats[:3]]
+check(len(phone_holds) == 3, "one phone can create up to three active unpaid holds")
+check(expect(429, lock, trip["trip_id"], [hold_seats[3]], phone="9333333333"),
+      "fourth simultaneous unpaid hold for same phone is refused")
+with main.db() as conn:
+    conn.execute("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = ANY(%s)",
+                 ([x["booking_id"] for x in phone_holds],))
+main.release_expired_locks()
+check(q("SELECT count(*) AS n FROM bookings WHERE passenger_phone='9333333333' AND status='expired'")[0]["n"] == 3,
+      "test holds expire and release seats cleanly")
+
 # ---- UPI payment flow ----
 check(expect(401, pay.pay_info, b1["booking_id"]), "booking UUID alone cannot access payment info")
 check(expect(403, pay.pay_info, b1["booking_id"], x_booking_token="wrong-token"), "wrong booking token is refused")
