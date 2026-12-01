@@ -133,3 +133,10 @@ Admin routes (all protected by the existing `X-Api-Key` admin key):
 Refund calculation uses the cancellation policy percentage against the lesser of booking amount and verified payment total. No verified payment means no refund is due. A departure that has already passed cannot be approved. Approval is not a payment transfer; the refund ledger stays `pending_manual` until the external refund is completed and recorded.
 
 Important limitations: no gateway integration, no automatic bank/UPI transfer, no admin web UI, and no real refund execution. The admin key remains the only authorization boundary for these routes and must be kept secret. CI applies the new migration; test execution still needs confirmation.
+
+
+The admin cancellation/refund implementation has database-backed coverage added to
+`backend/tests/test_flow.py`: queue visibility, approval, seat release, verified-payment
+refund calculation, and recording an externally completed refund. These checks run only
+against the disposable PostgreSQL CI database; they have not yet been confirmed green
+for this latest branch head.
