@@ -61,7 +61,7 @@ jobs:
       - name: Compile Python files
         run: python -m compileall -q hello-bus/backend
       - name: Check customer website JavaScript syntax
-        run: node --check hello-bus/web/app.js && node --check hello-bus/web/config.js
+        run: node --check hello-bus/web/app.js && node --check hello-bus/web/config.js && node --check hello-bus/web/otp-autofill.js
       - name: Install Playwright browser test
         run: |
           npm install --prefix /tmp/hellobus-playwright playwright
