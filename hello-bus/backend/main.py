@@ -54,7 +54,7 @@ def _check_key(env_name: str, given: str):
 
 
 def verify_booking_token(booking_id: str, given: str):
-    if not given:
+    if not isinstance(given, str) or not given:
         raise HTTPException(401, "booking access token required")
     digest = hashlib.sha256(given.encode()).hexdigest()
     with db() as conn:
