@@ -59,6 +59,9 @@ jobs:
       - name: Test SMS provider boundary (fake provider only)
         working-directory: hello-bus/backend
         run: PYTHONPATH=. python tests/test_sms_provider.py
+      - name: Test customer OTP API (fake provider only)
+        working-directory: hello-bus/backend
+        run: PYTHONPATH=. python tests/test_customer_otp_api.py
       - name: Run backend flow checks
         working-directory: hello-bus/backend
         run: python tests/test_flow.py
