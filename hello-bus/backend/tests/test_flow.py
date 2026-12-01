@@ -92,12 +92,17 @@ threads = [threading.Thread(target=racer, args=(i,)) for i in range(10)]
 check(results.count("won") == 1 and results.count(409) == 9, "10 people race for one seat: exactly one wins")
 
 # ---- UPI payment flow ----
-info = pay.pay_info(b1["booking_id"])
+check(expect(401, pay.pay_info, b1["booking_id"]), "booking UUID alone cannot access payment info")
+check(expect(403, pay.pay_info, b1["booking_id"], x_booking_token="wrong-token"), "wrong booking token is refused")
+with main.db() as conn:
+    stored_hash = conn.execute("SELECT booking_token_hash FROM bookings WHERE id=%s", (b1["booking_id"],)).fetchone()["booking_token_hash"]
+check(stored_hash != b1["booking_token"] and len(b1["booking_token"]) >= 40, "raw booking token is not stored")
+info = pay.pay_info(b1["booking_id"], x_booking_token=b1["booking_token"])
 check(info["upi_link"].startswith("upi://pay?pa=test%40upi") and "am=%d.00" % b1["amount"] in info["upi_link"], "UPI link has VPA and exact amount")
 check(expect(422 if False else 404, pay.pay_info, "not-a-uuid"), "bad booking id is 404")
 check(expect(409, main.demo_confirm, "00000000-0000-0000-0000-000000000000"), "demo confirm needs a pending booking")
-pay.submit_utr(b1["booking_id"], pay.UtrIn(utr="123456789012"))
-check(pay.booking_status(b1["booking_id"])["status"] == "payment_submitted", "status after UTR")
+pay.submit_utr(b1["booking_id"], pay.UtrIn(utr="123456789012"), x_booking_token=b1["booking_token"])
+check(pay.booking_status(b1["booking_id"], x_booking_token=b1["booking_token"])["status"] == "payment_submitted", "status after UTR")
 b2 = lock(trip["trip_id"], ["2A"], phone="9000000001")
 check(expect(409, pay.submit_utr, b2["booking_id"], pay.UtrIn(utr="123456789012")), "same UTR cannot be used twice")
 check(len(pay.pending()) >= 1, "admin sees the payment")
@@ -110,15 +115,15 @@ check(expect(404, pay.verify, pid), "cannot verify twice")
 check(expect(409, lock, trip["trip_id"], ["1A"]), "booked seat cannot be locked")
 
 # ---- reject frees seats ----
-pay.submit_utr(b2["booking_id"], pay.UtrIn(utr="999999999999"))
+pay.submit_utr(b2["booking_id"], pay.UtrIn(utr="999999999999"), x_booking_token=b2["booking_token"])
 pay.reject(pay.pending()[0]["id"])
 check(q("SELECT status FROM trip_seats WHERE trip_id=%s AND seat_no='2A'", (trip["trip_id"],))[0]["status"] == "available", "reject frees seat")
-check(pay.booking_status(b2["booking_id"])["status"] == "expired", "rejected booking is closed")
+check(pay.booking_status(b2["booking_id"], x_booking_token=b2["booking_token"])["status"] == "expired", "rejected booking is closed")
 
 # ---- phone limit on unverified payments ----
 for i, utr in enumerate(["111111111111", "222222222222"]):
     b = lock(trip["trip_id"], ["4%s" % "AB"[i]], phone="9111111111")
-    pay.submit_utr(b["booking_id"], pay.UtrIn(utr=utr))
+    pay.submit_utr(b["booking_id"], pay.UtrIn(utr=utr), x_booking_token=b["booking_token"])
 b = lock(trip["trip_id"], ["4C"], phone="9111111111")
 check(expect(429, pay.submit_utr, b["booking_id"], pay.UtrIn(utr="333333333333")), "3rd open payment from one phone is refused")
 
@@ -143,7 +148,7 @@ check(expect(409, main.cancel, b1["booking_id"], x_api_key="demo-operator-1"), "
 
 # ---- demo confirm (testing mode) ----
 d = lock(trip["trip_id"], ["5A"], phone="9222222222")
-check(main.demo_confirm(d["booking_id"])["pnr"].startswith("HB"), "demo confirm works in DEMO_MODE")
+check(main.demo_confirm(d["booking_id"], x_booking_token=d["booking_token"])["pnr"].startswith("HB"), "demo confirm works in DEMO_MODE")
 
 # ---- operator panel API ----
 me = op.me(1)
