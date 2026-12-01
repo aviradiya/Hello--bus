@@ -43,3 +43,19 @@ When OTP is required on Android Chrome:
 - Do not mark a phone verified merely because the browser auto-filled a code; the server must verify the code and issue the verified session.
 
 The helper `web/otp-autofill.js` is a provider-independent browser helper only. It does not send SMS, create OTP challenges, or authenticate a customer. It must be connected to a real OTP screen only after the request/verify API and SMS provider are implemented and tested.
+
+
+## SMS provider boundary (2026-12-01)
+
+The backend now defines a provider-neutral delivery contract in
+`backend/sms_provider.py`. It accepts an injected adapter and validates the
+Indian mobile number, six-digit code, and challenge purpose before calling it.
+If no adapter is configured, delivery fails closed; the code does not claim an
+SMS was sent. Provider exceptions are converted to a sanitized error so a
+vendor response cannot leak the OTP or phone number through the exception text.
+
+CI uses only a fake in-memory provider. It does not contact a vendor, send SMS,
+or require credentials. No vendor has been selected and no production SMS
+adapter, OTP request/verify HTTP endpoint, customer session, or customer-owned
+booking authorization is enabled yet. Those remain separate implementation
+and deployment steps.
