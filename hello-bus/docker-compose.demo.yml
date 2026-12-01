@@ -1,0 +1,6 @@
+# LOCAL TESTING ONLY. This adds sample cities, buses, trips and demo operator keys.
+# Never combine this file with a production deployment.
+services:
+  db:
+    volumes:
+      - ./backend/seed.sql:/docker-entrypoint-initdb.d/03-seed.sql:ro
