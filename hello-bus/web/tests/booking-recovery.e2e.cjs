@@ -108,6 +108,52 @@ const assert = require('node:assert/strict');
     assert.deepEqual(protectedCalls, ['status', 'pay-info']);
     console.log('PASS: pending booking returns to payment screen with booking token on both protected requests');
     await pendingContext.close();
+
+    const invalidContext = await browser.newContext();
+    await invalidContext.addInitScript(() => {
+      sessionStorage.setItem('hello_bus_booking_v1', JSON.stringify({
+        bookingId: '33333333-3333-4333-8333-333333333333',
+        bookingToken: 'X'.repeat(48),
+        trip: { trip_id: 44, operator_gu: 'ડેમો', operator_en: 'Demo', bus_type: 'ac_sleeper', departs_at: '2027-01-10T20:00:00+05:30', arrives_at: '2027-01-11T06:00:00+05:30' },
+        date: '2027-01-10', picked: ['L3'], name: 'Invalid Passenger', phone: '7777777777',
+        mode: 'city', city: 'rajkot', dir: 'out', boardId: 1, dropId: 2, demo: false
+      }));
+    });
+    const invalidPage = await invalidContext.newPage();
+    await invalidPage.route('http://localhost:8000/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/cities') return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+      if (url.pathname.endsWith('/status')) return route.fulfill({ status: 403, contentType: 'application/json', body: '{"detail":"Invalid booking token"}' });
+      return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"not mocked"}' });
+    });
+    await invalidPage.goto('http://127.0.0.1:8080', { waitUntil: 'networkidle' });
+    await invalidPage.getByText('બુકિંગ સત્ર અમાન્ય અથવા ઉપલબ્ધ નથી. કૃપા કરીને નવી બુકિંગ કરો.').waitFor({ timeout: 10000 });
+    assert.equal(await invalidPage.evaluate(() => sessionStorage.getItem('hello_bus_booking_v1')), null);
+    console.log('PASS: invalid booking token clears stale recovery session and asks for a new booking');
+    await invalidContext.close();
+
+    const expiredContext = await browser.newContext();
+    await expiredContext.addInitScript(() => {
+      sessionStorage.setItem('hello_bus_booking_v1', JSON.stringify({
+        bookingId: '44444444-4444-4444-8444-444444444444',
+        bookingToken: 'E'.repeat(48),
+        trip: { trip_id: 45, operator_gu: 'ડેમો', operator_en: 'Demo', bus_type: 'ac_sleeper', departs_at: '2027-01-10T20:00:00+05:30', arrives_at: '2027-01-11T06:00:00+05:30' },
+        date: '2027-01-10', picked: ['L4'], name: 'Expired Passenger', phone: '6666666666',
+        mode: 'city', city: 'rajkot', dir: 'out', boardId: 1, dropId: 2, demo: false
+      }));
+    });
+    const expiredPage = await expiredContext.newPage();
+    await expiredPage.route('http://localhost:8000/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/cities') return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+      if (url.pathname.endsWith('/status')) return route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"expired"}' });
+      return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"not mocked"}' });
+    });
+    await expiredPage.goto('http://127.0.0.1:8080', { waitUntil: 'networkidle' });
+    await expiredPage.getByText('આ બુકિંગની સમયમર્યાદા પૂરી થઈ ગઈ છે. નવી બુકિંગ કરો.').waitFor({ timeout: 10000 });
+    assert.equal(await expiredPage.evaluate(() => sessionStorage.getItem('hello_bus_booking_v1')), null);
+    console.log('PASS: expired booking clears saved session and shows expiry message');
+    await expiredContext.close();
   } finally {
     await browser.close();
   }
