@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "hello-bus/backend/**"
+      - "hello-bus/web/**"
       - "hello-bus/docker-compose*.yml"
       - "hello-bus/.env.example"
       - "hello-bus/README.md"
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - "hello-bus/backend/**"
+      - "hello-bus/web/**"
       - ".github/workflows/hello-bus-tests.yml"
   workflow_dispatch:
 
