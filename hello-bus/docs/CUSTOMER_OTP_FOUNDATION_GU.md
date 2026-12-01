@@ -140,3 +140,23 @@ The admin cancellation/refund implementation has database-backed coverage added 
 refund calculation, and recording an externally completed refund. These checks run only
 against the disposable PostgreSQL CI database; they have not yet been confirmed green
 for this latest branch head.
+
+
+## Gujarati admin cancellation/refund dashboard (2026-12-01)
+
+A phone-friendly page is available at `web/admin-cancellations.html` and is linked
+from the existing admin page. It reuses the existing `hb_admin_key` stored by the
+admin login and calls the protected admin cancellation/refund APIs.
+
+The page provides:
+- Pending customer cancellation requests with PNR, passenger, phone, route,
+  departure, seats, amount, request reason and request time.
+- Approve/reject actions with a confirmation step and optional review note.
+- Pending manual refunds with amount and customer phone.
+- A transaction-reference field to record a refund only after it has actually
+  been sent externally, with a second confirmation prompt.
+
+The dashboard does not initiate a bank/UPI transfer. Customer support tickets
+are not included in this page because a corresponding admin support queue/API
+has not been verified as available. The CI workflow now checks the syntax of
+both admin JavaScript files; the latest workflow result remains unverified.
