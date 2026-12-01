@@ -116,3 +116,20 @@ This is only a request workflow. It does not cancel a ticket, release seats,
 approve/reject the request, or execute a refund. Admin review UI/API and gateway
 refund execution remain unimplemented. Refund preview is indicative and must be
 confirmed by the authorized reviewer before any cancellation decision.
+
+
+## Admin cancellation review and manual refund controls (2026-12-01)
+
+The migration `backend/migrations/20261201_admin_cancellation_refunds.sql` adds
+a refund ledger linked one-to-one to an approved cancellation request.
+
+Admin routes (all protected by the existing `X-Api-Key` admin key):
+- `GET /admin/customer-cancellations?status=pending_review` lists the review queue.
+- `POST /admin/customer-cancellations/{request_id}/approve` approves an eligible request, cancels the booking, releases its seats, and creates a refund ledger entry.
+- `POST /admin/customer-cancellations/{request_id}/reject` rejects a pending request without changing the booking.
+- `GET /admin/customer-refunds?status=pending_manual` lists refunds that need manual action.
+- `POST /admin/customer-refunds/{refund_id}/mark-refunded` records a payment reference after an administrator has already sent the money outside Hello Bus.
+
+Refund calculation uses the cancellation policy percentage against the lesser of booking amount and verified payment total. No verified payment means no refund is due. A departure that has already passed cannot be approved. Approval is not a payment transfer; the refund ledger stays `pending_manual` until the external refund is completed and recorded.
+
+Important limitations: no gateway integration, no automatic bank/UPI transfer, no admin web UI, and no real refund execution. The admin key remains the only authorization boundary for these routes and must be kept secret. CI applies the new migration; test execution still needs confirmation.
