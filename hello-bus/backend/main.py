@@ -163,6 +163,16 @@ def lock_seats(req: LockRequest):
     booking_token_hash = hashlib.sha256(booking_token.encode()).hexdigest()
     with db() as conn:
         with conn.transaction():
+            # Do not trust the public search UI: callers can invoke this endpoint directly.
+            # Lock the trip row so its status/departure cannot change during seat allocation.
+            trip = conn.execute(
+                "SELECT status, departs_at FROM trips WHERE id = %s FOR UPDATE",
+                (req.trip_id,),
+            ).fetchone()
+            if not trip:
+                raise HTTPException(404, "trip not found")
+            if trip["status"] != "scheduled" or trip["departs_at"] <= datetime.now(timezone.utc):
+                raise HTTPException(409, "this trip is not available for booking")
             seg_fare = None
             if (req.from_place_id is None) != (req.to_place_id is None):
                 raise HTTPException(422, "give both from_place_id and to_place_id")
