@@ -1,0 +1,53 @@
+name: Hello Bus Backend Tests
+
+on:
+  push:
+    paths:
+      - "hello-bus/backend/**"
+      - ".github/workflows/hello-bus-tests.yml"
+  pull_request:
+    paths:
+      - "hello-bus/backend/**"
+      - ".github/workflows/hello-bus-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: hellobus_test
+          POSTGRES_USER: hellobus
+          POSTGRES_PASSWORD: test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hellobus -d hellobus_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://hellobus:test-password@localhost:5432/hellobus_test
+      ADMIN_API_KEY: test-admin-key
+      UPI_VPA: test@upi
+      UPI_PAYEE_NAME: Hello Bus Test
+      DEMO_MODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: python -m pip install -r hello-bus/backend/requirements.txt
+      - name: Initialize throwaway test database
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/schema.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/places.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/seed.sql
+      - name: Run backend flow checks
+        working-directory: hello-bus/backend
+        run: python tests/test_flow.py
+      - name: Compile Python files
+        run: python -m compileall -q hello-bus/backend
