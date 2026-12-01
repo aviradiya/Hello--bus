@@ -381,9 +381,14 @@ app.addEventListener('input',function(e){
 
 var hasRecoveredBooking=restoreBookingSession();
 render();
+// Restore an existing booking independently of the optional city-list request.
+if(hasRecoveredBooking){recoverBookingSession();render()}
 api('/cities').then(function(c){
   S.cities=c;
   if(!c.some(function(x){return x.slug===S.city&&x.slug!=='surat'})){var f=c.filter(function(x){return x.slug!=='surat'})[0];if(f)S.city=f.slug}
-  if(hasRecoveredBooking)recoverBookingSession();else search();
-}).catch(function(e){S.loading=false;S.err=netErr(e);render()});
+  if(!hasRecoveredBooking)search();
+}).catch(function(e){
+  // A city-list failure must not hide a booking recovery already in progress.
+  if(!hasRecoveredBooking){S.loading=false;S.err=netErr(e);render()}
+});
 })();
