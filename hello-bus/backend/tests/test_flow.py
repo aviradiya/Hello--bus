@@ -104,7 +104,7 @@ check(expect(401, main.demo_confirm, "00000000-0000-0000-0000-000000000000"), "d
 pay.submit_utr(b1["booking_id"], pay.UtrIn(utr="123456789012"), x_booking_token=b1["booking_token"])
 check(pay.booking_status(b1["booking_id"], x_booking_token=b1["booking_token"])["status"] == "payment_submitted", "status after UTR")
 b2 = lock(trip["trip_id"], ["2A"], phone="9000000001")
-check(expect(409, pay.submit_utr, b2["booking_id"], pay.UtrIn(utr="123456789012")), "same UTR cannot be used twice")
+check(expect(409, pay.submit_utr, b2["booking_id"], pay.UtrIn(utr="123456789012"), x_booking_token=b2["booking_token"]), "same UTR cannot be used twice")
 check(len(pay.pending()) >= 1, "admin sees the payment")
 pid = pay.pending()[0]["id"]
 res = pay.verify(pid)
@@ -125,7 +125,7 @@ for i, utr in enumerate(["111111111111", "222222222222"]):
     b = lock(trip["trip_id"], ["4%s" % "AB"[i]], phone="9111111111")
     pay.submit_utr(b["booking_id"], pay.UtrIn(utr=utr), x_booking_token=b["booking_token"])
 b = lock(trip["trip_id"], ["4C"], phone="9111111111")
-check(expect(429, pay.submit_utr, b["booking_id"], pay.UtrIn(utr="333333333333")), "3rd open payment from one phone is refused")
+check(expect(429, pay.submit_utr, b["booking_id"], pay.UtrIn(utr="333333333333"), x_booking_token=b["booking_token"]), "3rd open payment from one phone is refused")
 
 # ---- lock expiry job ----
 q("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = %s", (b["booking_id"],)) if False else None
