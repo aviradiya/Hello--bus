@@ -54,6 +54,8 @@ jobs:
         run: python tests/test_flow.py
       - name: Compile Python files
         run: python -m compileall -q hello-bus/backend
+      - name: Check customer website JavaScript syntax
+        run: node --check hello-bus/web/app.js && node --check hello-bus/web/config.js
       - name: Validate Docker Compose configuration
         working-directory: hello-bus
         run: |
