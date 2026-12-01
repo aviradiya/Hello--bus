@@ -53,6 +53,17 @@ def _check_key(env_name: str, given: str):
         raise HTTPException(401, "invalid api key")
 
 
+def verify_booking_token(booking_id: str, given: str):
+    if not given:
+        raise HTTPException(401, "booking access token required")
+    digest = hashlib.sha256(given.encode()).hexdigest()
+    with db() as conn:
+        row = conn.execute("SELECT booking_token_hash FROM bookings WHERE id = %s", (booking_id,)).fetchone()
+    if not row or not row["booking_token_hash"] or not secrets.compare_digest(row["booking_token_hash"], digest):
+        raise HTTPException(403, "invalid booking access token")
+    return True
+
+
 def operator_id_for_key(given: str):
     """The operator whose secret key this is (keys are stored as sha256), or None."""
     if not given:
@@ -148,6 +159,8 @@ class LockRequest(BaseModel):
 def lock_seats(req: LockRequest):
     """Atomically lock seats. If any seat is taken, nothing is locked (409)."""
     until = datetime.now(timezone.utc) + timedelta(minutes=LOCK_MINUTES)
+    booking_token = secrets.token_urlsafe(32)
+    booking_token_hash = hashlib.sha256(booking_token.encode()).hexdigest()
     with db() as conn:
         with conn.transaction():
             seg_fare = None
@@ -167,10 +180,10 @@ def lock_seats(req: LockRequest):
                 seg_fare = seg["fare"]
             booking = conn.execute(
                 """INSERT INTO bookings (trip_id, passenger_name, passenger_phone,
-                                         board_point_id, drop_point_id, from_place_id, to_place_id, amount)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,0) RETURNING id""",
+                                         board_point_id, drop_point_id, from_place_id, to_place_id, amount, booking_token_hash)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,0,%s) RETURNING id""",
                 (req.trip_id, req.passenger_name, req.passenger_phone,
-                 req.board_point_id, req.drop_point_id, req.from_place_id, req.to_place_id),
+                 req.board_point_id, req.drop_point_id, req.from_place_id, req.to_place_id, booking_token_hash),
             ).fetchone()
             locked = conn.execute(
                 """UPDATE trip_seats
@@ -186,15 +199,16 @@ def lock_seats(req: LockRequest):
             amount = seg_fare * len(locked) if seg_fare is not None else sum(r["price"] for r in locked)
             conn.execute("UPDATE bookings SET amount = %s, seat_nos = %s WHERE id = %s",
                          (amount, sorted(r["seat_no"] for r in locked), booking["id"]))
-    return {"booking_id": booking["id"], "amount": amount, "lock_expires_at": until}
+    return {"booking_id": booking["id"], "booking_token": booking_token, "amount": amount, "lock_expires_at": until}
 
 
 @app.post("/bookings/{booking_id}/demo-confirm")
-def demo_confirm(booking_id: str):
+def demo_confirm(booking_id: str, x_booking_token: str = Header(default="", alias="X-Booking-Token")):
     """Testing only (DEMO_MODE=1): confirms a locked booking with no payment.
     Real bookings use the UPI flow in payments_api.py."""
     if not DEMO_MODE:
         raise HTTPException(404, "not found")
+    verify_booking_token(booking_id, x_booking_token)
     with db() as conn:
         with conn.transaction():
             b = conn.execute("SELECT status, amount, seat_nos FROM bookings WHERE id = %s FOR UPDATE",
