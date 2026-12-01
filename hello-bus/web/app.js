@@ -142,6 +142,8 @@ function seatsView(){
 function doneView(){
   if(!S.ticket||!S.trip){S.view='results';return results()}
   var t=S.trip,bp=boardPts().filter(function(p){return p.id===+S.boardId})[0],dp=dropPts().filter(function(p){return p.id===+S.dropId})[0];
+  var boarding=S.mode==='village'?pn(S.vf):(bp?ptName(bp):'');
+  var dropping=S.mode==='village'?pn(S.vt):(dp?ptName(dp):'');
   return '<article class="ticket"><div class="tmain"><span class="ok">'+(S.ticket.demo?L('બુકિંગ થઈ ગયું (ડેમો)','Booked (demo)'):L('બુકિંગ કન્ફર્મ','Booking confirmed'))+'</span>'+
   '<h2>'+esc(routeText())+'</h2><dl class="kv">'+
   '<dt>'+L('તારીખ','Date')+'</dt><dd>'+esc(fmtDate(S.date))+'</dd>'+
@@ -149,8 +151,8 @@ function doneView(){
   '<dt>'+L('બસ','Bus')+'</dt><dd>'+esc(opName(t))+', '+esc(typeName(t.bus_type))+'</dd>'+
   '<dt>'+L('મુસાફર','Passenger')+'</dt><dd>'+esc(S.name)+' · '+esc(S.phone)+'</dd>'+
   '<dt>'+L('સીટ','Seats')+'</dt><dd>'+esc(S.ticket.seats.join(', '))+'</dd>'+
-  '<dt>'+L('ચડવાનું','Boarding')+'</dt><dd>'+esc(bp?ptName(bp):'')+'</dd>'+
-  '<dt>'+L('ઉતરવાનું','Dropping')+'</dt><dd>'+esc(dp?ptName(dp):'')+'</dd></dl>'+
+  '<dt>'+L('ચડવાનું','Boarding')+'</dt><dd>'+esc(boarding)+'</dd>'+
+  '<dt>'+L('ઉતરવાનું','Dropping')+'</dt><dd>'+esc(dropping)+'</dd></dl>'+
   (S.ticket.demo?'<p class="meta">'+L('આ ડેમો બુકિંગ છે. કોઈ ચુકવણી કે સાચી ટિકિટ બની નથી.','This is a demo booking. No payment was taken and no real ticket was issued.')+'</p>':'<p class="meta">'+L('બસમાં ચડતી વખતે આ ટિકિટ નંબર બતાવો.','Show this ticket number when you board.')+'</p>')+
   '<button class="pick" data-act="again" style="justify-self:start">'+L('નવી બુકિંગ','New booking')+'</button></div>'+
   '<div class="tstub"><small class="meta">'+L('ટિકિટ નં.','Ticket no.')+'</small><b>'+esc(S.ticket.pnr)+'</b><small class="meta">'+L('કુલ','Total')+'</small><b>'+money(S.ticket.amount)+'</b></div></article>';
