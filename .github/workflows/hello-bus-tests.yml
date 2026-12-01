@@ -53,6 +53,7 @@ jobs:
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/seed.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/migrations/20261201_customer_otp_foundation.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/migrations/20261201_customer_otp_sessions.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/migrations/20261201_customer_cancellation_requests.sql
       - name: Test OTP security primitives
         working-directory: hello-bus/backend
         run: PYTHONPATH=. python tests/test_otp_service.py
