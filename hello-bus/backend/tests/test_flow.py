@@ -132,7 +132,7 @@ check(freed >= 1, "expiry job frees seats")
 check(q("SELECT status FROM bookings WHERE id=%s", (b["booking_id"],))[0]["status"] == "expired", "expired booking closed")
 
 # ---- cancellation and refund ----
-check(expect(401, main.cancel, b1["booking_id"]), "booking cancellation rejects requests without an API key")
+check(expect(401, main.cancel, b1["booking_id"], x_api_key=""), "booking cancellation rejects requests without an API key")
 check(expect(403, main.cancel, b1["booking_id"], x_api_key="demo-operator-2"),
       "another operator cannot cancel this operator's booking")
 c = main.cancel(b1["booking_id"], x_api_key="demo-operator-1")
