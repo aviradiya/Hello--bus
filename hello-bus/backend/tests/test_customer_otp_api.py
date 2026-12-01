@@ -64,6 +64,21 @@ with main.db() as conn:
 check(sess["phone"] == phone2 and sess["token_hash"] != verified["customer_session"],
       "customer session is stored as a hash")
 
+# Verified session is required, scoped to its phone, and can be revoked.
+auth = "Bearer " + verified["customer_session"]
+check(otp.customer_me(authorization=auth)["phone"] == phone2, "session identifies verified phone")
+try:
+    otp.customer_me(authorization="")
+    raise AssertionError("missing session unexpectedly accepted")
+except HTTPException as exc:
+    check(exc.status_code == 401, "missing customer session is rejected")
+check(otp.customer_logout(authorization=auth)["logged_out"] is True, "customer can revoke session")
+try:
+    otp.customer_me(authorization=auth)
+    raise AssertionError("revoked session unexpectedly accepted")
+except HTTPException as exc:
+    check(exc.status_code == 401, "revoked session is rejected")
+
 # Missing provider fails closed before a challenge is created.
 otp.get_sms_provider = lambda: None
 try:
