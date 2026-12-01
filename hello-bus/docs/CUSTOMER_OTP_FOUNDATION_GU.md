@@ -97,3 +97,22 @@ After successful OTP verification:
 Session tokens are hashed in the database, expire after 12 hours, and are rejected after logout or expiry. These endpoints do not reveal bookings for a different phone. The existing per-booking access token continues to protect payment and status actions.
 
 Not yet implemented: customer self-service cancellation, customer support requests, browser-side session storage/UI, CSRF strategy for any future cookie-based sessions, or tying a booking to a verified customer account at the time of seat lock. Booking history currently matches the verified phone against passenger_phone; a typed passenger phone is not proof of ownership until the customer verifies it.
+
+
+## Verified customer cancellation request (2026-12-01)
+
+A new migration, `backend/migrations/20261201_customer_cancellation_requests.sql`, creates
+a request queue with one open request per booking. The API route is
+`POST /customer/otp/bookings/{booking_id}/cancellation-request` and requires
+`Authorization: Bearer <customer_session>`.
+
+The server verifies that the session phone exactly matches the booking's passenger
+phone, the booking is confirmed, and departure has not passed. It records a
+`pending_review` request and returns a refund preview calculated from the current
+cancellation policy. The response explicitly says the ticket remains confirmed
+until reviewed.
+
+This is only a request workflow. It does not cancel a ticket, release seats,
+approve/reject the request, or execute a refund. Admin review UI/API and gateway
+refund execution remain unimplemented. Refund preview is indicative and must be
+confirmed by the authorized reviewer before any cancellation decision.
