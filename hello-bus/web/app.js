@@ -19,6 +19,52 @@ function addDays(n){var d=new Date();d.setDate(d.getDate()+n);return iso(d)}
 var S={lang:'gu',dir:'out',city:'rajkot',date:addDays(1),cities:[],trips:[],loading:true,err:'',ftype:'all',sort:'time',
   view:'results',trip:null,seatList:[],points:[],picked:[],boardId:0,dropId:0,name:'',phone:'',formErr:'',ticket:null,busy:false,scroll:false,pay:null,utr:'',payErr:'',bookingId:'',bookingToken:'',mode:'city',vf:null,vt:null,vq:{f:'',t:''},vs:{f:[],t:[]}};
 var token=0;
+var BOOKING_SESSION_KEY='hello_bus_booking_v1';
+function saveBookingSession(){
+  if(!S.bookingId||!S.bookingToken)return;
+  try{
+    sessionStorage.setItem(BOOKING_SESSION_KEY,JSON.stringify({
+      bookingId:S.bookingId,bookingToken:S.bookingToken,trip:S.trip,date:S.date,picked:S.picked,
+      name:S.name,phone:S.phone,mode:S.mode,city:S.city,dir:S.dir,vf:S.vf,vt:S.vt,
+      boardId:S.boardId,dropId:S.dropId,demo:!!window.HELLOBUS_DEMO
+    }));
+  }catch(e){}
+}
+function clearBookingSession(){try{sessionStorage.removeItem(BOOKING_SESSION_KEY)}catch(e){}}
+function restoreBookingSession(){
+  try{
+    var raw=sessionStorage.getItem(BOOKING_SESSION_KEY);if(!raw)return false;
+    var x=JSON.parse(raw);
+    if(!x||typeof x.bookingId!=='string'||typeof x.bookingToken!=='string'||x.bookingToken.length<40||!x.trip)return false;
+    S.bookingId=x.bookingId;S.bookingToken=x.bookingToken;S.trip=x.trip;S.date=x.date||S.date;
+    S.picked=Array.isArray(x.picked)?x.picked:[];S.name=x.name||'';S.phone=x.phone||'';
+    S.mode=x.mode==='village'?'village':'city';S.city=x.city||S.city;S.dir=x.dir==='back'?'back':'out';
+    S.vf=x.vf||null;S.vt=x.vt||null;S.boardId=x.boardId||0;S.dropId=x.dropId||0;
+    S.demo=!!x.demo;return true;
+  }catch(e){clearBookingSession();return false}
+}
+function recoverBookingSession(){
+  if(!S.bookingId||!S.bookingToken)return false;
+  S.loading=true;S.err='';S.scroll=true;
+  api('/bookings/'+S.bookingId+'/status').then(function(b){
+    if(b.status==='confirmed'){
+      S.ticket={pnr:b.pnr,amount:b.amount,seats:b.seat_nos,demo:!!S.demo};
+      S.view='done';S.loading=false;render();
+    }else if(b.status==='payment_submitted'){
+      S.view='wait';S.loading=false;render();pollTimer=setTimeout(checkStatus,1000);
+    }else if(b.status==='pending'){
+      api('/bookings/'+S.bookingId+'/pay-info').then(function(p){
+        S.pay=p;S.view='pay';S.loading=false;render();
+      }).catch(function(){clearBookingSession();resetPick();S.view='results';S.loading=false;S.err=L('બુકિંગ ફરી મેળવી શકાયું નથી. કૃપા કરીને નવી બુકિંગ કરો.','Could not restore this booking. Please start a new booking.');render()});
+    }else{
+      clearBookingSession();resetPick();S.view='results';S.loading=false;
+      S.err=L('આ બુકિંગની સમયમર્યાદા પૂરી થઈ ગઈ છે. નવી બુકિંગ કરો.','This booking has expired. Please start a new booking.');render();
+    }
+  }).catch(function(){
+    S.loading=false;S.view='results';S.err=L('બુકિંગ પાછું મેળવવા ઇન્ટરનેટ તપાસીને ફરી પેજ ખોલો.','Check your internet and reload to restore this booking.');render();
+  });
+  return true;
+}
 function L(g,e){return S.lang==='gu'?g:e}
 function netErr(e){return e&&e.status?L('કંઈક ભૂલ થઈ. ફરી પ્રયાસ કરો.','Something went wrong. Please try again.'):L('સર્વર સાથે જોડાણ થયું નહીં. ઇન્ટરનેટ તપાસીને ફરી પ્રયાસ કરો.','Could not reach the server. Check your internet and try again.')}
 function money(n){return '₹'+Math.round(n).toLocaleString('en-IN')}
@@ -36,7 +82,7 @@ function routeText(){return S.mode==='village'?pn(S.vf)+' → '+pn(S.vt):cityNam
 function boardPts(){return S.points.filter(function(p){return p.city===fromSlug()})}
 function dropPts(){return S.points.filter(function(p){return p.city===toSlug()})}
 function ptName(p){return S.lang==='gu'?p.name_gu:p.name_en}
-function resetPick(){S.trip=null;S.seatList=[];S.points=[];S.picked=[];S.formErr='';S.ticket=null;S.busy=false;S.pay=null;S.utr='';S.payErr='';S.bookingId='';S.bookingToken='';stopPoll()}
+function resetPick(){clearBookingSession();S.trip=null;S.seatList=[];S.points=[];S.picked=[];S.formErr='';S.ticket=null;S.busy=false;S.pay=null;S.utr='';S.payErr='';S.bookingId='';S.bookingToken='';stopPoll()}
 
 function header(){
   return '<header class="top"><div class="brand">'+
@@ -198,7 +244,7 @@ function submitUtr(){
   if(!/^\d{12}$/.test(S.utr)){S.payErr=L('12 અંકનો UTR નંબર લખો.','Enter the 12-digit UTR number.');render();return}
   S.busy=true;S.payErr='';render();
   api('/bookings/'+S.bookingId+'/submit-utr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({utr:S.utr})}).then(function(){
-    S.busy=false;S.view='wait';S.scroll=true;render();pollTimer=setTimeout(checkStatus,6000);
+    S.busy=false;S.view='wait';S.scroll=true;saveBookingSession();render();pollTimer=setTimeout(checkStatus,6000);
   }).catch(function(e){
     S.busy=false;
     S.payErr=e.status===409?L('આ UTR પહેલેથી વપરાયેલો છે કે સીટનો સમય પૂરો થયો.','This UTR was already used, or the seat hold expired.'):
@@ -256,7 +302,7 @@ function book(){
   var post=function(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})};
   post('/bookings/lock',{trip_id:S.trip.trip_id,seat_nos:S.picked,passenger_name:S.name.trim(),passenger_phone:ph,board_point_id:S.mode==='village'?null:+S.boardId,drop_point_id:S.mode==='village'?null:+S.dropId,from_place_id:S.mode==='village'?S.vf.id:null,to_place_id:S.mode==='village'?S.vt.id:null})
   .then(function(lk){
-    S.bookingId=lk.booking_id;S.bookingToken=lk.booking_token;
+    S.bookingId=lk.booking_id;S.bookingToken=lk.booking_token;saveBookingSession();
     if(window.HELLOBUS_DEMO){
       // Testing only: the server must run with DEMO_MODE=1.
       return post('/bookings/'+lk.booking_id+'/demo-confirm').then(function(c){
@@ -333,10 +379,11 @@ app.addEventListener('input',function(e){
   else if(k==='utr'){var u=e.target.value.replace(/\D/g,'').slice(0,12);if(u!==e.target.value)e.target.value=u;S.utr=u}
 });
 
+var hasRecoveredBooking=restoreBookingSession();
 render();
 api('/cities').then(function(c){
   S.cities=c;
   if(!c.some(function(x){return x.slug===S.city&&x.slug!=='surat'})){var f=c.filter(function(x){return x.slug!=='surat'})[0];if(f)S.city=f.slug}
-  search();
+  if(hasRecoveredBooking)recoverBookingSession();else search();
 }).catch(function(e){S.loading=false;S.err=netErr(e);render()});
 })();
