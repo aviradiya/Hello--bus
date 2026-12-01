@@ -209,3 +209,62 @@ def customer_logout(authorization: str = Header(default="", alias="Authorization
     if cur.rowcount != 1:
         raise HTTPException(401, "customer session expired or invalid")
     return {"logged_out": True}
+
+
+class CancellationRequestIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/bookings/{booking_id}/cancellation-request", status_code=202)
+def request_customer_cancellation(
+    booking_id: uuid.UUID,
+    body: CancellationRequestIn,
+    authorization: str = Header(default="", alias="Authorization"),
+):
+    """Record a cancellation request; never cancel or refund money automatically."""
+    phone = require_customer_session(authorization)
+    with db() as conn:
+        with conn.transaction():
+            booking = conn.execute(
+                """SELECT b.id, b.status, b.passenger_phone, b.amount, t.departs_at
+                   FROM bookings b JOIN trips t ON t.id = b.trip_id
+                   WHERE b.id = %s FOR UPDATE OF b""",
+                (booking_id,),
+            ).fetchone()
+            if not booking:
+                raise HTTPException(404, "booking not found")
+            if booking["passenger_phone"] != phone:
+                raise HTTPException(403, "booking does not belong to this verified phone")
+            if booking["status"] != "confirmed":
+                raise HTTPException(409, "only confirmed bookings can be requested for cancellation")
+            if booking["departs_at"] <= datetime.now(timezone.utc):
+                raise HTTPException(409, "departure has already passed")
+            existing = conn.execute(
+                """SELECT id FROM customer_cancellation_requests
+                   WHERE booking_id = %s AND status = 'pending_review'""",
+                (booking_id,),
+            ).fetchone()
+            if existing:
+                raise HTTPException(409, "a cancellation request is already under review")
+            hours = (booking["departs_at"] - datetime.now(timezone.utc)).total_seconds() / 3600
+            policy = conn.execute(
+                """SELECT refund_pct FROM cancellation_policies
+                   WHERE hours_before <= %s ORDER BY hours_before DESC LIMIT 1""",
+                (max(hours, 0),),
+            ).fetchone()
+            refund_pct = policy["refund_pct"] if policy else 0
+            refund_preview = booking["amount"] * refund_pct // 100
+            row = conn.execute(
+                """INSERT INTO customer_cancellation_requests
+                   (booking_id, customer_phone, reason)
+                   VALUES (%s,%s,%s) RETURNING id, status, requested_at""",
+                (booking_id, phone, body.reason),
+            ).fetchone()
+    return {
+        "request_id": str(row["id"]),
+        "status": row["status"],
+        "requested_at": row["requested_at"],
+        "refund_preview_amount": refund_preview,
+        "refund_preview_pct": refund_pct,
+        "message": "Request received; ticket remains confirmed until reviewed",
+    }
