@@ -85,3 +85,15 @@ or account endpoints; there is no revoke/logout or session-auth dependency yet. 
 OTP request/verify routes are backend foundations and are not connected to the customer
 website. SMS remains disabled. CI tests use only an in-memory fake provider and do not
 send real messages.
+
+
+## Customer session endpoints (2026-12-01)
+
+After successful OTP verification:
+- `GET /customer/otp/me` validates the `Authorization: Bearer <token>` header and returns the verified phone.
+- `GET /customer/otp/bookings` returns at most 100 bookings whose passenger phone matches the verified session phone.
+- `POST /customer/otp/logout` revokes the current session.
+
+Session tokens are hashed in the database, expire after 12 hours, and are rejected after logout or expiry. These endpoints do not reveal bookings for a different phone. The existing per-booking access token continues to protect payment and status actions.
+
+Not yet implemented: customer self-service cancellation, customer support requests, browser-side session storage/UI, CSRF strategy for any future cookie-based sessions, or tying a booking to a verified customer account at the time of seat lock. Booking history currently matches the verified phone against passenger_phone; a typed passenger phone is not proof of ownership until the customer verifies it.
