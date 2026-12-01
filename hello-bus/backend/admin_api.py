@@ -132,6 +132,8 @@ def approve_customer_cancellation(request_id: str, body: CancellationDecisionIn)
                 raise HTTPException(404, "cancellation request not found")
             if req["status"] != "pending_review" or req["booking_status"] != "confirmed":
                 raise HTTPException(409, "request is no longer eligible for approval")
+            if req["departs_at"] <= datetime.now(timezone.utc):
+                raise HTTPException(409, "departure has passed; cancellation cannot be approved")
             hours = (req["departs_at"] - datetime.now(timezone.utc)).total_seconds() / 3600
             policy = conn.execute(
                 """SELECT refund_pct FROM cancellation_policies
