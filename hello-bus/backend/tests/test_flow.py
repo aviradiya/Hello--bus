@@ -169,6 +169,35 @@ check(expect(409, main.cancel, b1["booking_id"], x_api_key="demo-operator-1"), "
 d = lock(trip["trip_id"], ["5A"], phone="9222222222")
 check(main.demo_confirm(d["booking_id"], x_booking_token=d["booking_token"])["pnr"].startswith("HB"), "demo confirm works in DEMO_MODE")
 
+# ---- customer cancellation review and manual refund ledger ----
+with main.db() as conn:
+    conn.execute("INSERT INTO payments (booking_id, amount, status) VALUES (%s,%s,'verified')",
+                 (d["booking_id"], d["amount"]))
+    cancel_req = conn.execute(
+        """INSERT INTO customer_cancellation_requests (booking_id, customer_phone, reason)
+           VALUES (%s,%s,%s) RETURNING id""",
+        (d["booking_id"], "9222222222", "test cancellation"),
+    ).fetchone()
+queue = adm.list_customer_cancellations()
+check(any(str(x["request_id"]) == str(cancel_req["id"]) for x in queue),
+      "admin sees pending customer cancellation")
+approved = adm.approve_customer_cancellation(str(cancel_req["id"]), adm.CancellationDecisionIn(note="approved in test"))
+check(approved["status"] == "approved" and approved["booking_status"] == "cancelled",
+      "admin approval cancels confirmed booking")
+check(approved["refund_status"] == "pending_manual" and approved["refund_amount"] == d["amount"] * 90 // 100,
+      "approval creates manual refund for verified payment only")
+check(q("SELECT status FROM trip_seats WHERE booking_id=%s", (d["booking_id"],))[0]["status"] == "available",
+      "approved cancellation releases seats")
+refund_row = adm.list_customer_refunds()[0]
+marked = adm.mark_customer_refund_completed(
+    str(refund_row["refund_id"]),
+    adm.RefundCompletionIn(payment_reference="TEST-REF-1234", note="test only; no transfer"),
+)
+check(marked["status"] == "marked_refunded", "admin can record externally completed refund")
+check(expect(409, adm.mark_customer_refund_completed, str(refund_row["refund_id"]),
+             adm.RefundCompletionIn(payment_reference="TEST-REF-1234")),
+      "refund cannot be marked completed twice")
+
 # ---- operator panel API ----
 me = op.me(1)
 check(me["commission_pct"] == 10, "operator profile")
