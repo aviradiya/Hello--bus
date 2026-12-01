@@ -1,20 +1,16 @@
-# One command: docker compose up --build
-# Customer site  http://localhost:8080      Operator panel  http://localhost:8080/operator.html
-# Admin panel    http://localhost:8080/admin.html      API docs  http://localhost:8000/docs
-# Change every secret below before putting this on the internet.
+# Safe local default. For public hosting, put a TLS reverse proxy in front of the services.
+# Copy .env.example to .env and set strong, unique secrets before starting.
 services:
   db:
     image: postgres:16
     environment:
       POSTGRES_DB: hellobus
       POSTGRES_USER: hellobus
-      POSTGRES_PASSWORD: change-this-db-password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - dbdata:/var/lib/postgresql/data
-      # Files run once, in this order, when the database is first created.
       - ./backend/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./backend/places.sql:/docker-entrypoint-initdb.d/02-places.sql:ro
-      - ./backend/seed.sql:/docker-entrypoint-initdb.d/03-seed.sql:ro   # DEMO data and demo operator keys. Remove this line for a real launch.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U hellobus -d hellobus"]
       interval: 5s
@@ -24,16 +20,15 @@ services:
     depends_on:
       db: {condition: service_healthy}
     environment:
-      DATABASE_URL: postgresql://hellobus:change-this-db-password@db:5432/hellobus
-      ADMIN_API_KEY: change-this-admin-key
-      UPI_VPA: yourbusiness@bank          # UPI ID of your BUSINESS bank account
-      UPI_PAYEE_NAME: Hello Bus
-      CORS_ORIGINS: http://localhost:8080
-      # DEMO_MODE: "1"                    # testing only: skips payment. Never on the live site.
-    ports: ["8000:8000"]
+      DATABASE_URL: postgresql://hellobus:${POSTGRES_PASSWORD}@db:5432/hellobus
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env}
+      UPI_VPA: ${UPI_VPA:?Set UPI_VPA in .env}
+      UPI_PAYEE_NAME: ${UPI_PAYEE_NAME:-Hello Bus}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+    ports: ["127.0.0.1:8000:8000"]
   web:
     image: nginx:alpine
     volumes: ["./web:/usr/share/nginx/html:ro"]
-    ports: ["8080:80"]
+    ports: ["127.0.0.1:8080:80"]
 volumes:
   dbdata:
