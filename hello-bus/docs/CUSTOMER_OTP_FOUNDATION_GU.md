@@ -28,3 +28,18 @@ This commit does not add request/verify endpoints, does not send SMS, does not v
 
 ## Deployment
 Apply the migration before deploying code that uses this table. Keep OTP pepper and SMS credentials in the hosting provider's secret manager/environment, never in Git or frontend JavaScript. Use HTTPS and configure trusted proxy IP handling before relying on IP rate limits.
+
+
+## Customer-friendly OTP Auto-fill decision (2026-12-01)
+
+OTP is optional for ordinary booking. Do not show an OTP step unless a protected action genuinely requires phone verification (for example, recovering a booking or a sensitive cancellation). The normal guest-booking flow should remain usable without creating an account or entering an OTP.
+
+When OTP is required on Android Chrome:
+- Render a single OTP input with `autocomplete="one-time-code"`, `inputmode="numeric"`, and a six-character limit.
+- Use the browser WebOTP API where available, with explicit user-gesture initiation and graceful timeout/fallback. The browser may offer the SMS code automatically; do not attempt to read all SMS messages.
+- If WebOTP is unavailable or the user declines, keep manual entry available.
+- Never block the flow solely because auto-fill is unsupported.
+- SMS must use the WebOTP origin-bound format and the production website's actual origin hash. Do not guess or hardcode a hash before the production domain is selected.
+- Do not mark a phone verified merely because the browser auto-filled a code; the server must verify the code and issue the verified session.
+
+The helper `web/otp-autofill.js` is a provider-independent browser helper only. It does not send SMS, create OTP challenges, or authenticate a customer. It must be connected to a real OTP screen only after the request/verify API and SMS provider are implemented and tested.
