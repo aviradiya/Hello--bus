@@ -59,3 +59,29 @@ or require credentials. No vendor has been selected and no production SMS
 adapter, OTP request/verify HTTP endpoint, customer session, or customer-owned
 booking authorization is enabled yet. Those remain separate implementation
 and deployment steps.
+
+
+## OTP API lifecycle (2026-12-01)
+
+Two backend routes are now registered:
+- `POST /customer/otp/request` accepts an Indian mobile number and purpose.
+- `POST /customer/otp/verify` accepts the challenge ID, same phone, and six-digit code.
+
+The request path applies a 60-second resend wait, up to 3 requests per phone per hour,
+5 per phone per 24 hours, and 10 per source IP per hour. IP is taken from the direct
+connection and hashed with the server pepper; forwarded headers are deliberately not
+trusted until proxy configuration is reviewed. A request is not reported successful
+unless an injected provider accepts the SMS. With no provider configured, the route
+returns HTTP 503 and creates no challenge.
+
+Verification locks the challenge row, commits failed attempt counts, rejects expired,
+consumed, mismatched, or exhausted challenges, and compares the keyed digest in
+constant time. A successful verification consumes the challenge and issues a random
+12-hour customer session token; only its SHA-256 hash is stored in the database.
+The token is returned once to the client.
+
+Important remaining work: customer sessions are not yet enforced by booking, cancellation,
+or account endpoints; there is no revoke/logout or session-auth dependency yet. The
+OTP request/verify routes are backend foundations and are not connected to the customer
+website. SMS remains disabled. CI tests use only an in-memory fake provider and do not
+send real messages.
