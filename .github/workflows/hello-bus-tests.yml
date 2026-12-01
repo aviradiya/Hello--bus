@@ -58,6 +58,17 @@ jobs:
         run: python -m compileall -q hello-bus/backend
       - name: Check customer website JavaScript syntax
         run: node --check hello-bus/web/app.js && node --check hello-bus/web/config.js
+      - name: Install Playwright browser test
+        run: |
+          npm install --prefix /tmp/hellobus-playwright playwright
+          /tmp/hellobus-playwright/node_modules/.bin/playwright install --with-deps chromium
+      - name: Test customer booking recovery in Chromium
+        run: |
+          python -m http.server 8080 --directory hello-bus/web >/tmp/hellobus-web.log 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID" EXIT
+          sleep 2
+          NODE_PATH=/tmp/hellobus-playwright/node_modules node hello-bus/web/tests/booking-recovery.e2e.cjs
       - name: Validate Docker Compose configuration
         working-directory: hello-bus
         run: |
