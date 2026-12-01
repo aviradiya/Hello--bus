@@ -1,0 +1,120 @@
+-- Hello Bus: PostgreSQL schema
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+CREATE TABLE cities (
+  id        SERIAL PRIMARY KEY,
+  slug      TEXT UNIQUE NOT NULL,
+  name_gu   TEXT NOT NULL,
+  name_en   TEXT NOT NULL
+);
+
+CREATE TABLE operators (
+  id            SERIAL PRIMARY KEY,
+  name_gu       TEXT NOT NULL,
+  name_en       TEXT NOT NULL,
+  phone         TEXT,
+  commission_pct NUMERIC(4,1) NOT NULL DEFAULT 10.0,
+  active        BOOLEAN NOT NULL DEFAULT TRUE,
+  api_key_hash  TEXT UNIQUE,                        -- sha256 of the operator's secret key; the key itself is shown once
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE buses (
+  id          SERIAL PRIMARY KEY,
+  operator_id INT NOT NULL REFERENCES operators(id),
+  reg_no      TEXT UNIQUE NOT NULL,
+  bus_type    TEXT NOT NULL CHECK (bus_type IN ('ac_sleeper','nonac_sleeper','ac_seater')),
+  layout      TEXT NOT NULL CHECK (layout IN ('sleeper','seater'))
+);
+
+CREATE TABLE routes (
+  id           SERIAL PRIMARY KEY,
+  from_city_id INT NOT NULL REFERENCES cities(id),
+  to_city_id   INT NOT NULL REFERENCES cities(id),
+  duration_min INT NOT NULL,
+  UNIQUE (from_city_id, to_city_id)
+);
+
+CREATE TABLE boarding_points (
+  id       SERIAL PRIMARY KEY,
+  city_id  INT NOT NULL REFERENCES cities(id),
+  name_gu  TEXT NOT NULL,
+  name_en  TEXT NOT NULL,
+  kind     TEXT NOT NULL DEFAULT 'both' CHECK (kind IN ('board','drop','both'))
+);
+
+CREATE TABLE trips (
+  id          SERIAL PRIMARY KEY,
+  route_id    INT NOT NULL REFERENCES routes(id),
+  bus_id      INT NOT NULL REFERENCES buses(id),
+  departs_at  TIMESTAMPTZ NOT NULL,
+  arrives_at  TIMESTAMPTZ NOT NULL,
+  base_fare   INT NOT NULL CHECK (base_fare > 0),   -- rupees per seat
+  status      TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled','cancelled','completed')),
+  UNIQUE (bus_id, departs_at)
+);
+CREATE INDEX trips_search_idx ON trips (route_id, departs_at);
+
+CREATE TABLE users (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  phone      TEXT UNIQUE NOT NULL,
+  name       TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE SEQUENCE pnr_seq START 100001;               -- ticket numbers: HB100001, HB100002, ...
+
+CREATE TABLE bookings (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  pnr          TEXT UNIQUE,
+  trip_id      INT NOT NULL REFERENCES trips(id),
+  user_id      UUID REFERENCES users(id),
+  passenger_name  TEXT NOT NULL,
+  passenger_phone TEXT NOT NULL,
+  board_point_id  INT          REFERENCES boarding_points(id),
+  drop_point_id   INT          REFERENCES boarding_points(id),
+  amount       INT NOT NULL,                        -- rupees, total
+  seat_nos     TEXT[] NOT NULL DEFAULT '{}',        -- kept even after a cancellation releases the seats
+  status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','payment_submitted','confirmed','cancelled','expired')),
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- One row per seat on a trip. status + locked_until implement the seat lock.
+CREATE TABLE trip_seats (
+  trip_id      INT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  seat_no      TEXT NOT NULL,
+  price        INT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available','locked','booked')),
+  locked_until TIMESTAMPTZ,
+  booking_id   UUID REFERENCES bookings(id),
+  PRIMARY KEY (trip_id, seat_no)
+);
+CREATE INDEX trip_seats_booking_idx ON trip_seats (booking_id);
+
+CREATE TABLE payments (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  booking_id  UUID NOT NULL REFERENCES bookings(id),
+  method      TEXT NOT NULL DEFAULT 'upi',
+  utr         TEXT UNIQUE,               -- 12-digit UPI reference typed by the customer; UNIQUE stops one payment paying for two tickets
+  amount      INT NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('submitted','verified','rejected','refunded')),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at  TIMESTAMPTZ
+);
+
+CREATE TABLE cancellation_policies (
+  id            SERIAL PRIMARY KEY,
+  hours_before  INT NOT NULL,        -- cancel at least this many hours before departure
+  refund_pct    INT NOT NULL CHECK (refund_pct BETWEEN 0 AND 100)
+);
+INSERT INTO cancellation_policies (hours_before, refund_pct) VALUES (24, 90), (12, 70), (4, 50), (0, 0);
+
+-- Money handed to operators (what Hello Bus has paid out). Due = confirmed sales - commission - payouts.
+CREATE TABLE payouts (
+  id          SERIAL PRIMARY KEY,
+  operator_id INT NOT NULL REFERENCES operators(id),
+  amount      INT NOT NULL CHECK (amount > 0),
+  paid_on     DATE NOT NULL DEFAULT current_date,
+  note        TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
