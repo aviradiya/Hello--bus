@@ -54,6 +54,60 @@ const assert = require('node:assert/strict');
     assert.equal(statusCalls, 2, 'refresh should recover the same ticket');
     await page.getByText('Test Passenger').waitFor();
     console.log('PASS: booking ticket restored on initial load and refresh despite /cities API failure');
+
+    const pendingContext = await browser.newContext();
+    await pendingContext.addInitScript(() => {
+      sessionStorage.setItem('hello_bus_booking_v1', JSON.stringify({
+        bookingId: '22222222-2222-4222-8222-222222222222',
+        bookingToken: 'P'.repeat(48),
+        trip: {
+          trip_id: 43,
+          operator_gu: 'ડેમો ટ્રાવેલ્સ',
+          operator_en: 'Demo Travels',
+          bus_type: 'ac_sleeper',
+          departs_at: '2027-01-10T20:00:00+05:30',
+          arrives_at: '2027-01-11T06:00:00+05:30'
+        },
+        date: '2027-01-10',
+        picked: ['L2'],
+        name: 'Pending Passenger',
+        phone: '8888888888',
+        mode: 'city',
+        city: 'rajkot',
+        dir: 'out',
+        boardId: 1,
+        dropId: 2,
+        demo: false
+      }));
+    });
+    const pendingPage = await pendingContext.newPage();
+    const protectedCalls = [];
+    await pendingPage.route('http://localhost:8000/**', async route => {
+      const url = new URL(route.request().url());
+      const token = route.request().headers()['x-booking-token'];
+      if (url.pathname === '/cities') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+      }
+      if (url.pathname.endsWith('/status')) {
+        protectedCalls.push('status');
+        assert.equal(token, 'P'.repeat(48));
+        return route.fulfill({ status: 200, contentType: 'application/json', body: '{"status":"pending"}' });
+      }
+      if (url.pathname.endsWith('/pay-info')) {
+        protectedCalls.push('pay-info');
+        assert.equal(token, 'P'.repeat(48));
+        return route.fulfill({
+          status: 200, contentType: 'application/json',
+          body: JSON.stringify({ amount: 700, upi_id: 'hello@test', reference: 'HB-PENDING-1', upi_link: 'upi://pay?pa=hello%40test&am=700' })
+        });
+      }
+      return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"not mocked"}' });
+    });
+    await pendingPage.goto('http://127.0.0.1:8080', { waitUntil: 'networkidle' });
+    await pendingPage.getByText('hello@test').waitFor({ timeout: 10000 });
+    assert.deepEqual(protectedCalls, ['status', 'pay-info']);
+    console.log('PASS: pending booking returns to payment screen with booking token on both protected requests');
+    await pendingContext.close();
   } finally {
     await browser.close();
   }
