@@ -139,7 +139,7 @@ c = main.cancel(b1["booking_id"], x_api_key="demo-operator-1")
 check(c["refund_amount"] == b1["amount"] * 90 // 100, "more than 24h before departure refunds 90%")
 check(q("SELECT status FROM trip_seats WHERE trip_id=%s AND seat_no='1A'", (trip["trip_id"],))[0]["status"] == "available", "cancel frees seats")
 check(q("SELECT seat_nos FROM bookings WHERE id=%s", (b1["booking_id"],))[0]["seat_nos"] == ["1A", "1B"], "cancelled booking keeps its seat list")
-check(expect(409, main.cancel, b1["booking_id"]), "cannot cancel twice")
+check(expect(409, main.cancel, b1["booking_id"], x_api_key="demo-operator-1"), "cannot cancel twice")
 
 # ---- demo confirm (testing mode) ----
 d = lock(trip["trip_id"], ["5A"], phone="9222222222")
