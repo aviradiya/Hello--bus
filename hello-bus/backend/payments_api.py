@@ -33,10 +33,11 @@ router = APIRouter()
 admin_router = APIRouter(prefix="/admin/payments", dependencies=[Depends(require_admin_key)])
 
 
-def _uid(value: str) -> str:
+def _uid(value: str | uuid.UUID) -> str:
     try:
-        return str(uuid.UUID(value))
-    except ValueError:
+        # psycopg returns UUID objects for UUID columns; HTTP path params arrive as strings.
+        return str(value if isinstance(value, uuid.UUID) else uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
         raise HTTPException(404, "booking not found")
 
 
