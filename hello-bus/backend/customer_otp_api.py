@@ -147,3 +147,65 @@ def verify_otp(body: OtpVerifyIn):
     if not valid:
         raise HTTPException(400, "OTP is invalid or expired")
     return {"verified": True, "customer_session": token, "expires_in_seconds": SESSION_TTL_SECONDS}
+
+
+def require_customer_session(authorization: str = "") -> str:
+    """Validate a bearer customer session and return its verified phone number."""
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, "customer session required")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with db() as conn:
+        row = conn.execute(
+            """SELECT phone FROM customer_sessions
+               WHERE token_hash = %s AND revoked_at IS NULL AND expires_at > now()""",
+            (token_hash,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(401, "customer session expired or invalid")
+    return row["phone"]
+
+
+@router.get("/me")
+def customer_me(authorization: str = ""):
+    phone = require_customer_session(authorization)
+    return {"verified": True, "phone": phone}
+
+
+@router.get("/bookings")
+def customer_bookings(authorization: str = ""):
+    """Return only bookings belonging to the phone verified in this session."""
+    phone = require_customer_session(authorization)
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT b.id, b.pnr, b.passenger_name, b.status, b.amount, b.seat_nos,
+                      b.created_at, t.departs_at, cf.name_gu AS from_city_gu,
+                      ct.name_gu AS to_city_gu
+               FROM bookings b
+               JOIN trips t ON t.id = b.trip_id
+               JOIN routes r ON r.id = t.route_id
+               JOIN cities cf ON cf.id = r.from_city_id
+               JOIN cities ct ON ct.id = r.to_city_id
+               WHERE b.passenger_phone = %s
+               ORDER BY b.created_at DESC LIMIT 100""",
+            (phone,),
+        ).fetchall()
+    return {"bookings": rows}
+
+
+@router.post("/logout")
+def customer_logout(authorization: str = ""):
+    """Revoke the current session; the opaque token is never stored in plaintext."""
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, "customer session required")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with db() as conn:
+        cur = conn.execute(
+            "UPDATE customer_sessions SET revoked_at = now() "
+            "WHERE token_hash = %s AND revoked_at IS NULL AND expires_at > now()",
+            (token_hash,),
+        )
+    if cur.rowcount != 1:
+        raise HTTPException(401, "customer session expired or invalid")
+    return {"logged_out": True}
