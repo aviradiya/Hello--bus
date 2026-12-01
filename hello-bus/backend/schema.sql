@@ -69,6 +69,7 @@ CREATE TABLE bookings (
   pnr          TEXT UNIQUE,
   trip_id      INT NOT NULL REFERENCES trips(id),
   user_id      UUID REFERENCES users(id),
+  booking_token_hash TEXT,
   passenger_name  TEXT NOT NULL,
   passenger_phone TEXT NOT NULL,
   board_point_id  INT          REFERENCES boarding_points(id),
