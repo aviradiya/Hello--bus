@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://localhost/hellobus")
 DEMO_MODE = os.environ.get("DEMO_MODE", "") == "1"   # lets the site confirm bookings without a payment
 LOCK_MINUTES = 8
+MAX_ACTIVE_BOOKINGS_PER_PHONE = 3
 
 def _expiry_loop():
     """Every minute, free seats whose hold ran out and close payments nobody verified."""
@@ -163,6 +164,22 @@ def lock_seats(req: LockRequest):
     booking_token_hash = hashlib.sha256(booking_token.encode()).hexdigest()
     with db() as conn:
         with conn.transaction():
+            # Limit simultaneous unpaid seat holds for one phone number. Serialize
+            # same-phone requests so parallel calls cannot bypass the limit.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                         (req.passenger_phone,))
+            active = conn.execute(
+                """SELECT count(*) AS n FROM bookings b
+                   WHERE b.passenger_phone = %s
+                     AND b.status IN ('pending', 'payment_submitted')
+                     AND EXISTS (
+                       SELECT 1 FROM trip_seats s
+                       WHERE s.booking_id = b.id AND s.status = 'locked' AND s.locked_until > now()
+                     )""",
+                (req.passenger_phone,),
+            ).fetchone()["n"]
+            if active >= MAX_ACTIVE_BOOKINGS_PER_PHONE:
+                raise HTTPException(429, "too many active booking holds for this phone number")
             # Do not trust the public search UI: callers can invoke this endpoint directly.
             # Lock the trip row so its status/departure cannot change during seat allocation.
             trip = conn.execute(
