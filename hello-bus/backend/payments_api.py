@@ -19,10 +19,10 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlencode
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from main import db, require_admin_key
+from main import db, require_admin_key, verify_booking_token
 
 UPI_VPA = os.environ.get("UPI_VPA", "")
 UPI_PAYEE = os.environ.get("UPI_PAYEE_NAME", "Hello Bus")
@@ -48,8 +48,9 @@ def _held_seats(conn, booking_id: str):
 
 
 @router.get("/bookings/{booking_id}/pay-info")
-def pay_info(booking_id: str):
+def pay_info(booking_id: str, x_booking_token: str = Header(default="", alias="X-Booking-Token")):
     booking_id = _uid(booking_id)
+    verify_booking_token(booking_id, x_booking_token)
     if not UPI_VPA:
         raise HTTPException(503, "payments are not set up yet")
     with db() as conn:
@@ -73,8 +74,9 @@ class UtrIn(BaseModel):
 
 
 @router.post("/bookings/{booking_id}/submit-utr")
-def submit_utr(booking_id: str, body: UtrIn):
+def submit_utr(booking_id: str, body: UtrIn, x_booking_token: str = Header(default="", alias="X-Booking-Token")):
     booking_id = _uid(booking_id)
+    verify_booking_token(booking_id, x_booking_token)
     until = datetime.now(timezone.utc) + timedelta(hours=REVIEW_HOURS)
     try:
         with db() as conn:
@@ -102,8 +104,9 @@ def submit_utr(booking_id: str, body: UtrIn):
 
 
 @router.get("/bookings/{booking_id}/status")
-def booking_status(booking_id: str):
+def booking_status(booking_id: str, x_booking_token: str = Header(default="", alias="X-Booking-Token")):
     booking_id = _uid(booking_id)
+    verify_booking_token(booking_id, x_booking_token)
     with db() as conn:
         b = conn.execute("SELECT status, pnr, amount, seat_nos FROM bookings WHERE id = %s", (booking_id,)).fetchone()
     if not b:
