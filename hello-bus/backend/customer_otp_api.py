@@ -125,7 +125,8 @@ def verify_otp(body: OtpVerifyIn):
                     or challenge["consumed_at"] or challenge["expires_at"] <= now
                     or challenge["attempts_used"] >= challenge["max_attempts"]):
                 raise HTTPException(400, "OTP is invalid or expired")
-            if not verify_otp_digest(body.phone, body.code, str(body.challenge_id), challenge["otp_digest"]):
+            valid = verify_otp_digest(body.phone, body.code, str(body.challenge_id), challenge["otp_digest"])
+            if not valid:
                 attempts = challenge["attempts_used"] + 1
                 conn.execute(
                     """UPDATE customer_otp_challenges
@@ -134,13 +135,15 @@ def verify_otp(body: OtpVerifyIn):
                        WHERE id = %s""",
                     (attempts, attempts, body.challenge_id),
                 )
-                raise HTTPException(400, "OTP is invalid or expired")
-            conn.execute(
-                "UPDATE customer_otp_challenges SET verified_at = now(), consumed_at = now() WHERE id = %s",
-                (body.challenge_id,),
-            )
-            conn.execute(
-                "INSERT INTO customer_sessions (phone, token_hash, expires_at) VALUES (%s,%s,%s)",
-                (body.phone, token_hash, now + timedelta(seconds=SESSION_TTL_SECONDS)),
-            )
+            else:
+                conn.execute(
+                    "UPDATE customer_otp_challenges SET verified_at = now(), consumed_at = now() WHERE id = %s",
+                    (body.challenge_id,),
+                )
+                conn.execute(
+                    "INSERT INTO customer_sessions (phone, token_hash, expires_at) VALUES (%s,%s,%s)",
+                    (body.phone, token_hash, now + timedelta(seconds=SESSION_TTL_SECONDS)),
+                )
+    if not valid:
+        raise HTTPException(400, "OTP is invalid or expired")
     return {"verified": True, "customer_session": token, "expires_in_seconds": SESSION_TTL_SECONDS}
