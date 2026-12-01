@@ -4,6 +4,8 @@ var API=(window.HELLOBUS_API||'http://localhost:8000').replace(/\/$/,'');
 var app=document.getElementById('app');
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function api(path,opt){
+  opt=opt||{};opt.headers=Object.assign({},opt.headers||{});
+  if(S.bookingToken)opt.headers['X-Booking-Token']=S.bookingToken;
   return fetch(API+path,opt).then(function(r){
     return r.json().catch(function(){return {}}).then(function(d){
       if(!r.ok){var e=new Error(typeof d.detail==='string'?d.detail:'error');e.status=r.status;throw e}
@@ -15,7 +17,7 @@ var TYPE={ac_sleeper:['AC સ્લીપર','AC Sleeper'],nonac_sleeper:['ન�
 function iso(d){var x=new Date(d);x.setMinutes(x.getMinutes()-x.getTimezoneOffset());return x.toISOString().slice(0,10)}
 function addDays(n){var d=new Date();d.setDate(d.getDate()+n);return iso(d)}
 var S={lang:'gu',dir:'out',city:'rajkot',date:addDays(1),cities:[],trips:[],loading:true,err:'',ftype:'all',sort:'time',
-  view:'results',trip:null,seatList:[],points:[],picked:[],boardId:0,dropId:0,name:'',phone:'',formErr:'',ticket:null,busy:false,scroll:false,pay:null,utr:'',payErr:'',bookingId:'',mode:'city',vf:null,vt:null,vq:{f:'',t:''},vs:{f:[],t:[]}};
+  view:'results',trip:null,seatList:[],points:[],picked:[],boardId:0,dropId:0,name:'',phone:'',formErr:'',ticket:null,busy:false,scroll:false,pay:null,utr:'',payErr:'',bookingId:'',bookingToken:'',mode:'city',vf:null,vt:null,vq:{f:'',t:''},vs:{f:[],t:[]}};
 var token=0;
 function L(g,e){return S.lang==='gu'?g:e}
 function netErr(e){return e&&e.status?L('કંઈક ભૂલ થઈ. ફરી પ્રયાસ કરો.','Something went wrong. Please try again.'):L('સર્વર સાથે જોડાણ થયું નહીં. ઇન્ટરનેટ તપાસીને ફરી પ્રયાસ કરો.','Could not reach the server. Check your internet and try again.')}
@@ -34,7 +36,7 @@ function routeText(){return S.mode==='village'?pn(S.vf)+' → '+pn(S.vt):cityNam
 function boardPts(){return S.points.filter(function(p){return p.city===fromSlug()})}
 function dropPts(){return S.points.filter(function(p){return p.city===toSlug()})}
 function ptName(p){return S.lang==='gu'?p.name_gu:p.name_en}
-function resetPick(){S.trip=null;S.seatList=[];S.points=[];S.picked=[];S.formErr='';S.ticket=null;S.busy=false;S.pay=null;S.utr='';S.payErr='';S.bookingId='';stopPoll()}
+function resetPick(){S.trip=null;S.seatList=[];S.points=[];S.picked=[];S.formErr='';S.ticket=null;S.busy=false;S.pay=null;S.utr='';S.payErr='';S.bookingId='';S.bookingToken='';stopPoll()}
 
 function header(){
   return '<header class="top"><div class="brand">'+
@@ -254,7 +256,7 @@ function book(){
   var post=function(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})};
   post('/bookings/lock',{trip_id:S.trip.trip_id,seat_nos:S.picked,passenger_name:S.name.trim(),passenger_phone:ph,board_point_id:S.mode==='village'?null:+S.boardId,drop_point_id:S.mode==='village'?null:+S.dropId,from_place_id:S.mode==='village'?S.vf.id:null,to_place_id:S.mode==='village'?S.vt.id:null})
   .then(function(lk){
-    S.bookingId=lk.booking_id;
+    S.bookingId=lk.booking_id;S.bookingToken=lk.booking_token;
     if(window.HELLOBUS_DEMO){
       // Testing only: the server must run with DEMO_MODE=1.
       return post('/bookings/'+lk.booking_id+'/demo-confirm').then(function(c){
