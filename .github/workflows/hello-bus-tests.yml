@@ -61,6 +61,9 @@ jobs:
       - name: Run new feature checks (admin accounts, OTP, PhonePe against a local stand-in, stops)
         working-directory: hello-bus/backend
         run: python tests/test_features.py
+      - name: Run WhatsApp sender checks
+        working-directory: hello-bus/backend
+        run: python tests/test_whatsapp.py
       - name: Compile Python files
         run: python -m compileall -q hello-bus/backend
       - name: Check website JavaScript syntax

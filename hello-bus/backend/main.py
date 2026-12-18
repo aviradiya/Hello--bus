@@ -2,7 +2,7 @@
 
 Run:  uvicorn main:app --reload
 Env:  DATABASE_URL, ADMIN_API_KEY, UPI_VPA, UPI_PAYEE_NAME, CORS_ORIGINS, REQUIRE_OTP,
-      SMS_PROVIDER (notify.py), PHONEPE_* and SITE_URL (phonepe.py); DEMO_MODE=1 only for testing
+      SMS_PROVIDER and WHATSAPP_* (notify.py), PHONEPE_* and SITE_URL (phonepe.py); DEMO_MODE=1 only for testing
 """
 import hashlib
 from contextlib import asynccontextmanager
@@ -47,7 +47,7 @@ async def lifespan(_app):
     import notify
     if REQUIRE_OTP and not notify.is_real() and not DEMO_MODE:
         print("WARNING: REQUIRE_OTP=1 but SMS_PROVIDER is 'console': OTP codes only appear in this log, "
-              "customers will not receive them. Set up an SMS provider or turn REQUIRE_OTP off.", flush=True)
+              "customers will not receive them. Set SMS_PROVIDER=whatsapp (see notify.py) or turn REQUIRE_OTP off.", flush=True)
     yield
 
 
@@ -141,7 +141,7 @@ TICKET_SQL = """
 def site_config():
     import notify
     import phonepe
-    return {"otp_required": REQUIRE_OTP, "otp_available": True, "sms_real": notify.is_real(),
+    return {"otp_required": REQUIRE_OTP, "otp_available": True, "sms_real": notify.is_real(), "channel": notify.channel(),
             "gateway": "phonepe" if phonepe.enabled() else None,
             "manual_upi": bool(os.environ.get("UPI_VPA")), "demo": DEMO_MODE}
 

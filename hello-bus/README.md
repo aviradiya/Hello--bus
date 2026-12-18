@@ -39,8 +39,9 @@ Environment (see `.env.example`):
 | `PHONEPE_CLIENT_ID`, `PHONEPE_CLIENT_SECRET`, `PHONEPE_CLIENT_VERSION`, `PHONEPE_ENV` | PhonePe Standard Checkout; `sandbox` or `production`. Empty client ID = off |
 | `PHONEPE_CALLBACK_USERNAME`, `PHONEPE_CALLBACK_PASSWORD` | the webhook username/password you set in the PhonePe dashboard; webhook URL is `https://<your API>/webhooks/phonepe` |
 | `SITE_URL` | customer site address; PhonePe sends the customer back to `SITE_URL/index.html?paid=<booking>` |
-| `SMS_PROVIDER` | `console` (default: messages are only printed in the API log). A real provider is still to be added |
-| `REQUIRE_OTP`, `OTP_SECRET` | `1` = customers verify their mobile by SMS code before holding seats. Turn on only with a real SMS provider |
+| `SMS_PROVIDER` | `console` (default: messages are only printed in the API log) or `whatsapp` |
+| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_API_VERSION`, `WHATSAPP_LANG`, `WHATSAPP_OTP_LANG`, `WHATSAPP_TEMPLATE_OTP/_TICKET/_CANCELLED` | WhatsApp Cloud API (Meta): permanent token, sender phone number ID, Graph API version (default `v23.0`), template languages and names |
+| `REQUIRE_OTP`, `OTP_SECRET` | `1` = customers verify their mobile by a code before holding seats. Turn on only once WhatsApp sending works |
 | `DEMO_MODE` | `1` only for testing: skips payment, and shows OTP codes on screen |
 
 In `web/config.js` set `HELLOBUS_API` and, optionally, `HELLOBUS_SUPPORT_PHONE`.
@@ -48,6 +49,16 @@ In `web/config.js` set `HELLOBUS_API` and, optionally, `HELLOBUS_SUPPORT_PHONE`.
 **Upgrading an existing database:** run each file in `backend/migrations/` once, in order (each is safe to repeat), for example `docker compose exec -T db psql -U hellobus -d hellobus < backend/migrations/002_accounts_otp_gateway.sql`. A new database gets everything from `schema.sql`.
 
 **First admin account:** `curl -X POST https://<API>/admin/admins -H "X-Api-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" -d '{"username":"owner","name":"Your Name","role":"owner","password":"at-least-10-characters"}'`, then sign in at `admin.html` with that username and password. Add staff from the Team tab.
+
+**WhatsApp templates:** messages Hello Bus starts must use templates approved in WhatsApp Manager. Create these (names can be changed with `WHATSAPP_TEMPLATE_*`):
+
+| Name | Category, language | Body (parameters in this order) |
+|---|---|---|
+| `hellobus_otp` | Authentication, English (`en`), with a copy-code button | Meta's fixed text: *{{1}} is your verification code.* (the code also goes in the button) |
+| `hellobus_ticket` | Utility, Gujarati (`gu`) | `હેલો બસ ટિકિટ કન્ફર્મ ✅ ટિકિટ નં. {{1}}. રૂટ: {{2}}. ઉપડવાનો સમય: {{3}}. સીટ: {{4}}. ચડવાનું: {{5}}. કુલ: {{6}}. બસમાં ચડતી વખતે આ મેસેજ બતાવો.` |
+| `hellobus_cancelled` | Utility, Gujarati (`gu`) | `હેલો બસ: તમારી ટિકિટ {{1}} રદ થઈ છે. પરત મળનારી રકમ: {{2}}.` |
+
+If Meta offers authentication templates in Gujarati for your account, create `hellobus_otp` in `gu` and set `WHATSAPP_OTP_LANG=gu`. Messages to a number that has no WhatsApp are accepted by the API and then fail silently (Meta reports that only through its own webhook, which Hello Bus does not read yet), so such a customer gets no OTP.
 
 ## How it works
 
@@ -64,8 +75,8 @@ In `web/config.js` set `HELLOBUS_API` and, optionally, `HELLOBUS_SUPPORT_PHONE`.
 
 ## Tested, and not tested
 
-`backend/tests/test_flow.py` (100 checks) runs against a real PostgreSQL 16: search, seat race (10 threads, 1 winner), UPI flow, expiry and late verification, cancellation and refunds, per-operator keys, village search, stop-wise pricing, payouts. `backend/tests/test_http.py` (22 checks, needs `httpx`) goes through FastAPI over HTTP: auth headers, validation, CORS. `backend/tests/test_features.py` (69 checks) covers admin accounts and roles, lockout, the audit log, OTP limits, PhonePe success, duplicate and failed webhooks, gateway down, late payment with automatic refund, customer self-cancel with PhonePe refund, and the stops screen API. CI runs all three. The full flows (UPI: book, pay, reopen, verify, cancel, refund; and OTP login, PhonePe pay and return, self-cancel, operator stops, admin login, team and history) were also clicked through in Chromium against the real API. Run the tests with `DATABASE_URL=... ADMIN_API_KEY=a python backend/tests/test_flow.py` on a throwaway database (they write test rows).
+`backend/tests/test_flow.py` (100 checks) runs against a real PostgreSQL 16: search, seat race (10 threads, 1 winner), UPI flow, expiry and late verification, cancellation and refunds, per-operator keys, village search, stop-wise pricing, payouts. `backend/tests/test_http.py` (22 checks, needs `httpx`) goes through FastAPI over HTTP: auth headers, validation, CORS. `backend/tests/test_features.py` (69 checks) covers admin accounts and roles, lockout, the audit log, OTP limits, PhonePe success, duplicate and failed webhooks, gateway down, late payment with automatic refund, customer self-cancel with PhonePe refund, and the stops screen API. `backend/tests/test_whatsapp.py` (17 checks, no database) checks the exact WhatsApp Cloud API requests against a local stand-in. CI runs all four. The full flows (UPI: book, pay, reopen, verify, cancel, refund; and OTP login, PhonePe pay and return, self-cancel, operator stops, admin login, team and history) were also clicked through in Chromium against the real API. Run the tests with `DATABASE_URL=... ADMIN_API_KEY=a python backend/tests/test_flow.py` on a throwaway database (they write test rows).
 
-**Not tested:** Docker, real UPI money, real phones, and **the real PhonePe service**: PhonePe's own documentation site could not be reached from the build machine, so `phonepe.py` follows PhonePe's official Python SDK (endpoints, fields, OAuth, webhook check) and is tested against a local stand-in built from it. Try it with PhonePe's sandbox keys before going live. No real SMS provider is connected yet.
+**Not tested:** Docker, real UPI money, real phones, and **the real PhonePe service**: PhonePe's own documentation site could not be reached from the build machine, so `phonepe.py` follows PhonePe's official Python SDK (endpoints, fields, OAuth, webhook check) and is tested against a local stand-in built from it. Try it with PhonePe's sandbox keys before going live. WhatsApp sending is written from Meta's Cloud API format and tested only against a local stand-in: graph.facebook.com could not be reached from the build machine. Send yourself a test ticket before going live.
 
 **Not built:** customer OTP login (so customers cannot cancel by themselves), SMS/WhatsApp tickets, automatic payment confirmation (needs a payment gateway), Play Store packaging, real taluka/village data (sample CSV only), operator UI for trip stops (API only), segment-level seat reuse, separate admin accounts with an audit trail.

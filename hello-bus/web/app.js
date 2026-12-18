@@ -150,7 +150,7 @@ function seatsView(){
   '<div class="sum"><div><span>'+L('પસંદ કરેલી સીટ','Seats')+'</span><span>'+(S.picked.length?esc(S.picked.join(', ')):'–')+'</span></div>'+
   '<div class="tot"><span>'+L('કુલ ભાડું','Total')+'</span><span>'+money(total)+'</span></div></div>'+
   (S.formErr?'<p class="err" role="alert">'+esc(S.formErr)+'</p>':'')+
-  (S.needOtp?otpBox(L('મોબાઇલ નંબર ચકાસો','Verify your mobile number'),L('ટિકિટ આ નંબર પર SMS થી આવશે. કોડ ચકાસ્યા પછી બુકિંગ આગળ વધશે.','The ticket will be sent to this number by SMS. Booking continues after the code is checked.')):
+  (S.needOtp?otpBox(L('મોબાઇલ નંબર ચકાસો','Verify your mobile number'),L('ટિકિટ આ નંબર પર '+(viaWA()?'WhatsApp':'SMS')+' થી આવશે. કોડ ચકાસ્યા પછી બુકિંગ આગળ વધશે.','The ticket will be sent to this number by '+(viaWA()?'WhatsApp':'SMS')+'. Booking continues after the code is checked.')):
   '<button class="book" data-act="book"'+(S.busy?' disabled':'')+'>'+(S.busy?L('રાહ જુઓ…','Please wait…'):L('ટિકિટ બુક કરો','Book ticket'))+'</button>')+'</section></div>';
 }
 function tkRoute(tk){return L(tk.from_gu,tk.from_en)+' → '+L(tk.to_gu,tk.to_en)}
@@ -199,12 +199,13 @@ function supportLine(){
   return '<p class="note">'+L('ટિકિટ રદ કરવા','To cancel a ticket')+(SUPPORT?L(' હેલો બસને ',', call Hello Bus on ')+'<a href="tel:'+esc(SUPPORT)+'">'+esc(SUPPORT)+'</a>'+L(' પર ફોન કરો.','.'):L(' હેલો બસ અથવા બસ ઓપરેટરનો સંપર્ક કરો.',', contact Hello Bus or the bus operator.'))+
   ' '+L('રિફંડ: 24 કલાકથી વધુ પહેલાં 90%, 12-24 કલાક 70%, 4-12 કલાક 50%, 4 કલાકથી ઓછા 0%.','Refund: more than 24h before 90%, 12-24h 70%, 4-12h 50%, under 4h 0%.')+'</p>';
 }
+function viaWA(){return S.cfg.channel==='whatsapp'}
 function otpBox(title,why){
   var o=S.otp;
   var body=!o.sent?
     '<div class="field"><label for="ophone">'+L('મોબાઇલ નંબર','Mobile number')+'</label><input id="ophone" data-bind="ophone" inputmode="numeric" maxlength="10" autocomplete="tel" value="'+esc(o.phone)+'"></div>'+
     '<button class="go" data-act="otpsend" type="button"'+(o.busy?' disabled':'')+'>'+(o.busy?L('રાહ જુઓ…','Please wait…'):L('કોડ મોકલો','Send code'))+'</button>':
-    '<p class="meta">'+L('6 અંકનો કોડ '+esc(o.phone)+' પર SMS થી મોકલ્યો છે.','A 6-digit code was sent by SMS to '+esc(o.phone)+'.')+'</p>'+
+    '<p class="meta">'+(viaWA()?L('6 અંકનો કોડ '+esc(o.phone)+' ના WhatsApp પર મોકલ્યો છે.','A 6-digit code was sent on WhatsApp to '+esc(o.phone)+'.'):L('6 અંકનો કોડ '+esc(o.phone)+' પર SMS થી મોકલ્યો છે.','A 6-digit code was sent by SMS to '+esc(o.phone)+'.'))+'</p>'+
     (o.dev?'<p class="meta">'+L('ટેસ્ટ માટેનો કોડ: ','Test code: ')+'<b>'+esc(o.dev)+'</b></p>':'')+
     '<div class="field"><label for="ocode">'+L('કોડ','Code')+'</label><input id="ocode" data-bind="ocode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" value="'+esc(o.code)+'"></div>'+
     '<div class="row"><button class="go" data-act="otpverify" type="button"'+(o.busy?' disabled':'')+'>'+(o.busy?L('રાહ જુઓ…','Please wait…'):L('ચકાસો','Verify'))+'</button>'+
@@ -215,7 +216,7 @@ function otpBox(title,why){
 function otpErr(e){
   return e.status===429?L('ઘણા કોડ મોકલ્યા. થોડી વાર પછી ફરી પ્રયાસ કરો.','Too many codes sent. Please try again a little later.'):
     e.status===400?L('કોડ ખોટો છે કે તેનો સમય પૂરો થયો.','The code is wrong or has expired.'):
-    e.status===502?L('SMS મોકલી શકાયો નહીં. ફરી પ્રયાસ કરો.','Could not send the SMS. Please try again.'):netErr(e);
+    e.status===502?L('કોડ મોકલી શકાયો નહીં. ફરી પ્રયાસ કરો.','Could not send the code. Please try again.'):netErr(e);
 }
 function otpSend(){
   var o=S.otp;
@@ -262,7 +263,7 @@ function mineView(){
   form=(S.cust?'<section class="panel"><div class="row spread"><span>'+L('લૉગિન: ','Signed in: ')+'<b>'+esc(S.cust.phone)+'</b>'+
       L(' · આ નંબરની બધી ટિકિટ નીચે છે. અહીંથી જ રદ કરી શકો.',' · All tickets on this number are below. You can cancel them here.')+'</span>'+
       '<button class="pick" data-act="custout">'+L('લૉગઆઉટ','Sign out')+'</button></div></section>':
-    '<section class="panel">'+otpBox(L('મોબાઇલ નંબરથી લૉગિન','Sign in with your mobile'),L('SMS કોડથી ચકાસો અને આ નંબરની બધી ટિકિટ જુઓ, તેમજ જાતે રદ કરો.','Verify with an SMS code to see every ticket on this number and cancel tickets yourself.'))+'</section>')+form;
+    '<section class="panel">'+otpBox(L('મોબાઇલ નંબરથી લૉગિન','Sign in with your mobile'),L((viaWA()?'WhatsApp':'SMS')+' કોડથી ચકાસો અને આ નંબરની બધી ટિકિટ જુઓ, તેમજ જાતે રદ કરો.','Verify with a '+(viaWA()?'WhatsApp':'SMS')+' code to see every ticket on this number and cancel tickets yourself.'))+'</section>')+form;
   if(S.mineBusy&&!S.mine.length)return form+'<p class="status" role="status">'+L('લોડ થઈ રહ્યું છે…','Loading…')+'</p>';
   if(!S.mine.length)return form+'<p class="meta">'+L('આ ફોન પર હજી કોઈ બુકિંગ નથી.','No bookings on this phone yet.')+'</p>';
   return form+'<div class="list">'+S.mine.map(function(tk){
@@ -320,7 +321,7 @@ function payView(){
   var online=p.gateway==='phonepe'?'<section class="panel"><h3>'+L('ઓનલાઇન ચૂકવો','Pay online')+'</h3>'+
     '<div class="sum"><div class="tot"><span>'+L('કુલ રકમ','Amount')+'</span><span>'+money(p.amount)+'</span></div></div>'+
     '<button class="book" data-act="phonepe"'+(S.busy?' disabled':'')+'>'+(S.busy?L('રાહ જુઓ…','Please wait…'):L('PhonePe થી ચૂકવો','Pay with PhonePe'))+'</button>'+
-    '<p class="note">'+L('UPI (GPay, PhonePe, Paytm), ડેબિટ/ક્રેડિટ કાર્ડ કે નેટબેન્કિંગથી ચૂકવી શકો. ચુકવણી થતાં જ ટિકિટ કન્ફર્મ થશે અને SMS આવશે.','Pay by UPI (GPay, PhonePe, Paytm), debit/credit card or net banking. The ticket is confirmed as soon as you pay, and you get an SMS.')+'</p>'+
+    '<p class="note">'+L('UPI (GPay, PhonePe, Paytm), ડેબિટ/ક્રેડિટ કાર્ડ કે નેટબેન્કિંગથી ચૂકવી શકો. ચુકવણી થતાં જ ટિકિટ કન્ફર્મ થશે અને '+(viaWA()?'WhatsApp પર':'SMS થી')+' આવશે.','Pay by UPI (GPay, PhonePe, Paytm), debit/credit card or net banking. The ticket is confirmed as soon as you pay, and it is sent to you on '+(viaWA()?'WhatsApp':'SMS')+'.')+'</p>'+
     '<p class="note">'+L('તમારી સીટ ','Your seats are held until ')+fmtTime(p.hold_until)+L(' સુધી રોકેલી છે.','.')+'</p>'+
     (S.payErr&&!p.upi_link?'<p class="err" role="alert">'+esc(S.payErr)+'</p>':'')+'</section>':'';
   if(!p.upi_link)return head+'<div class="cols">'+online+'</div>';
