@@ -1,0 +1,64 @@
+plugins {
+    id "com.android.application"
+}
+
+// Address of the Hello Bus customer site, for example https://www.hellobus.in
+// Build with:  ./gradlew assembleRelease -PhellobusUrl=https://www.hellobus.in
+// Left empty, the app asks for the address on first start (for testing only).
+def siteUrl = (project.findProperty("hellobusUrl") ?: "").toString().trim()
+if (siteUrl && !(siteUrl ==~ /^https?:\/\/[^\s"\\]+$/)) {
+    throw new GradleException("hellobusUrl must start with https:// (or http:// for local testing)")
+}
+
+// Release signing: set these four environment variables (GitHub secrets in CI). Never commit the keystore.
+def ks = System.getenv("HELLOBUS_KEYSTORE_FILE")
+
+android {
+    namespace "com.hellobus.app"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.hellobus.app"
+        minSdk 24
+        targetSdk 36
+        versionCode((project.findProperty("versionCode") ?: "1").toString().toInteger())
+        versionName((project.findProperty("versionName") ?: "1.0").toString())
+        buildConfigField "String", "SITE_URL", "\"${siteUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        if (ks) {
+            release {
+                storeFile file(ks)
+                storePassword System.getenv("HELLOBUS_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("HELLOBUS_KEY_ALIAS")
+                keyPassword System.getenv("HELLOBUS_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-debug"
+            // Lets a test phone open a computer's http:// address on the same Wi-Fi.
+            manifestPlaceholders = [cleartext: "true", appLabel: "હેલો બસ (ટેસ્ટ)"]
+        }
+        release {
+            minifyEnabled false
+            manifestPlaceholders = [cleartext: "false", appLabel: "હેલો બસ"]
+            if (ks) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

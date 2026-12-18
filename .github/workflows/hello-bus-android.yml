@@ -1,0 +1,60 @@
+name: Hello Bus Android APK
+
+on:
+  push:
+    paths:
+      - "hello-bus/android/**"
+      - ".github/workflows/hello-bus-android.yml"
+  workflow_dispatch:
+    inputs:
+      site_url:
+        description: "Customer site address, e.g. https://www.hellobus.in (empty = the app asks on first start)"
+        required: false
+        default: ""
+      version_code:
+        description: "Version code (raise by 1 for every Play Store upload)"
+        required: false
+        default: "1"
+      version_name:
+        description: "Version name shown to users"
+        required: false
+        default: "1.0"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hello-bus/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Build test APK
+        env:
+          SITE_URL: ${{ inputs.site_url || vars.HELLOBUS_SITE_URL }}
+        run: ./gradlew --no-daemon assembleDebug "-PhellobusUrl=$SITE_URL" "-PversionCode=${{ inputs.version_code || '1' }}" "-PversionName=${{ inputs.version_name || '1.0' }}"
+      - name: Build signed release APK and bundle (only when the signing secrets are set)
+        env:
+          SITE_URL: ${{ inputs.site_url || vars.HELLOBUS_SITE_URL }}
+          KEYSTORE_B64: ${{ secrets.HELLOBUS_KEYSTORE_BASE64 }}
+          HELLOBUS_KEYSTORE_PASSWORD: ${{ secrets.HELLOBUS_KEYSTORE_PASSWORD }}
+          HELLOBUS_KEY_ALIAS: ${{ secrets.HELLOBUS_KEY_ALIAS }}
+          HELLOBUS_KEY_PASSWORD: ${{ secrets.HELLOBUS_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "No signing secrets: skipping the release build."; exit 0; fi
+          if [ -z "$SITE_URL" ]; then echo "Set site_url (or the HELLOBUS_SITE_URL variable) for a release build."; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/hellobus.jks"
+          export HELLOBUS_KEYSTORE_FILE="$RUNNER_TEMP/hellobus.jks"
+          ./gradlew --no-daemon assembleRelease bundleRelease "-PhellobusUrl=$SITE_URL" "-PversionCode=${{ inputs.version_code || '1' }}" "-PversionName=${{ inputs.version_name || '1.0' }}"
+          rm -f "$HELLOBUS_KEYSTORE_FILE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hello-bus-apk
+          path: |
+            hello-bus/android/app/build/outputs/apk/**/*.apk
+            hello-bus/android/app/build/outputs/bundle/**/*.aab
+          if-no-files-found: error

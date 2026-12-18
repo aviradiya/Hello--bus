@@ -7,6 +7,7 @@ Gujarati launch guide: [શરૂ-કરવાની-માર્ગદર્શ
 ```
 backend/   FastAPI + PostgreSQL (schema.sql, places.sql, seed.sql, API files, tests/)
 web/       static customer site (installable PWA), operator.html, admin.html; point config.js at the API
+android/   Android app (WebView of the customer site, UPI app links); see android/README.md
 docker-compose.yml   db + api + web in one command
 ```
 

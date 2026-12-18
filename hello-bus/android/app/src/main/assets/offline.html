@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="gu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>હેલો બસ</title>
+<style>
+  :root{--brand:#0E6B6B;--accent:#F2A900;--ink:#17211F;--muted:#5B6B68;--page:#F2F5F4;--card:#fff}
+  @media (prefers-color-scheme:dark){:root{--brand:#3CB8B0;--ink:#E7EFED;--muted:#A3B3B0;--page:#101615;--card:#18201F}}
+  body{margin:0;font-family:system-ui,"Noto Sans Gujarati",sans-serif;background:var(--page);color:var(--ink);display:grid;place-items:center;min-height:100vh}
+  main{max-width:380px;padding:28px 22px;text-align:center}
+  .logo{width:72px;height:72px;border-radius:18px;background:var(--accent);display:grid;place-items:center;margin:0 auto 18px}
+  h1{font-size:22px;margin:0 0 8px}
+  p{color:var(--muted);line-height:1.5;margin:0 0 20px}
+  .btn{display:block;width:100%;box-sizing:border-box;padding:14px;border-radius:12px;background:var(--brand);color:#fff;font-weight:700;font-size:16px;text-decoration:none;border:0}
+  form{display:none;margin-top:26px;text-align:left}
+  label{font-size:14px;color:var(--muted)}
+  input{width:100%;box-sizing:border-box;padding:12px;margin:6px 0 12px;border-radius:10px;border:1px solid #ccd6d3;font-size:15px;background:var(--card);color:var(--ink)}
+  .setup form{display:block}.setup .off{display:none}
+  small{display:block;color:var(--muted);margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+  <div class="logo"><svg viewBox="0 0 40 40" width="44" height="44" aria-hidden="true"><rect x="7" y="7" width="26" height="22" rx="5" fill="#2B1D00"/><rect x="11" y="11" width="18" height="8" rx="2" fill="#F2A900"/><rect x="10" y="31" width="6" height="4" rx="1.5" fill="#2B1D00"/><rect x="24" y="31" width="6" height="4" rx="1.5" fill="#2B1D00"/></svg></div>
+  <div class="off">
+    <h1>ઇન્ટરનેટ જોડાણ નથી</h1>
+    <p>હેલો બસ સુધી પહોંચી શકાયું નહીં. મોબાઇલ ડેટા કે Wi-Fi ચાલુ કરીને ફરી પ્રયાસ કરો.</p>
+    <a class="btn" href="hellobus://retry">ફરી પ્રયાસ કરો</a>
+  </div>
+  <form id="f">
+    <h1>સાઇટનું સરનામું</h1>
+    <p>આ ટેસ્ટ એપમાં હેલો બસ વેબસાઇટનું સરનામું હજી મૂક્યું નથી.</p>
+    <label for="u">વેબસાઇટ (https://…)</label>
+    <input id="u" type="url" inputmode="url" autocapitalize="none" placeholder="https://www.hellobus.in">
+    <button class="btn" type="submit">સેવ કરો</button>
+    <small>કમ્પ્યુટર પર ટેસ્ટ માટે: એ જ Wi-Fi પર http://192.168.x.x:5500 પણ ચાલે (ફક્ત ટેસ્ટ એપમાં).</small>
+  </form>
+</main>
+<script>
+  if (/[?&]setup=1/.test(location.search)) document.body.className = 'setup';
+  document.getElementById('f').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = document.getElementById('u').value.trim();
+    if (!/^https?:\/\/\S+$/.test(v)) { alert('સરનામું https:// થી શરૂ કરો.'); return; }
+    location.href = 'hellobus://set?url=' + encodeURIComponent(v);
+  });
+</script>
+</body>
+</html>
