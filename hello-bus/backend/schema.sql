@@ -76,8 +76,15 @@ CREATE TABLE bookings (
   amount       INT NOT NULL,                        -- rupees, total
   seat_nos     TEXT[] NOT NULL DEFAULT '{}',        -- kept even after a cancellation releases the seats
   status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','payment_submitted','confirmed','cancelled','expired')),
-  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Set when a confirmed booking is cancelled. refund_status: 'due' until the admin marks it 'paid';
+  -- NULL when nothing is to be refunded. Keep in step with migrations/001_refunds.sql.
+  cancelled_at  TIMESTAMPTZ,
+  refund_amount INT CHECK (refund_amount >= 0),
+  refund_status TEXT CHECK (refund_status IN ('due','paid')),
+  refunded_at   TIMESTAMPTZ
 );
+CREATE INDEX bookings_phone_idx ON bookings (passenger_phone, status);
 
 -- One row per seat on a trip. status + locked_until implement the seat lock.
 CREATE TABLE trip_seats (

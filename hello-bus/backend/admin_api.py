@@ -6,7 +6,8 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from main import db, require_admin_key
+from main import TICKET_SQL, booking_uuid, db, require_admin_key
+from money import balances
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin_key)])
 
@@ -47,20 +48,9 @@ class PayoutIn(BaseModel):
 
 @router.get("/operators")
 def operator_balances():
-    """Confirmed sales, commission, payouts so far, and what is still due to each operator."""
+    """Sales, commission, payouts so far, and what is still due to each operator (see money.py)."""
     with db() as conn:
-        return conn.execute("""
-          SELECT o.id, o.name_gu, o.name_en, o.commission_pct, o.active,
-                 coalesce(s.sales,0) AS sales,
-                 round(coalesce(s.sales,0) * o.commission_pct / 100)::int AS commission,
-                 coalesce(p.paid,0) AS paid,
-                 (coalesce(s.sales,0) - round(coalesce(s.sales,0) * o.commission_pct / 100)::int - coalesce(p.paid,0)) AS due
-          FROM operators o
-          LEFT JOIN (SELECT b.operator_id, sum(bk.amount)::int AS sales FROM bookings bk
-                     JOIN trips t ON t.id = bk.trip_id JOIN buses b ON b.id = t.bus_id
-                     WHERE bk.status = 'confirmed' GROUP BY b.operator_id) s ON s.operator_id = o.id
-          LEFT JOIN (SELECT operator_id, sum(amount)::int AS paid FROM payouts GROUP BY operator_id) p ON p.operator_id = o.id
-          ORDER BY o.id""").fetchall()
+        return balances(conn)
 
 
 @router.post("/operators/{op}/payouts")
@@ -72,3 +62,39 @@ def record_payout(op: int, p: PayoutIn):
             row = conn.execute("INSERT INTO payouts (operator_id, amount, note) VALUES (%s,%s,%s) RETURNING id",
                                (op, p.amount, p.note)).fetchone()
     return {"payout_id": row["id"]}
+
+
+# ---------- refunds (cancelled tickets; the money is sent back by hand) ----------
+
+@router.get("/refunds")
+def refunds_due():
+    with db() as conn:
+        return conn.execute(
+            """SELECT b.id, b.pnr, b.passenger_name, b.passenger_phone, b.amount, b.refund_amount, b.cancelled_at,
+                      (SELECT p.utr FROM payments p WHERE p.booking_id = b.id AND p.status = 'verified' LIMIT 1) AS utr
+               FROM bookings b WHERE b.refund_status = 'due' ORDER BY b.cancelled_at""").fetchall()
+
+
+@router.post("/refunds/{booking_id}/paid")
+def refund_paid(booking_id: str):
+    booking_id = booking_uuid(booking_id)
+    with db() as conn:
+        with conn.transaction():
+            row = conn.execute("UPDATE bookings SET refund_status = 'paid', refunded_at = now() "
+                               "WHERE id = %s AND refund_status = 'due' RETURNING id", (booking_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "no refund due for that booking")
+            conn.execute("UPDATE payments SET status = 'refunded', decided_at = now() "
+                         "WHERE booking_id = %s AND status = 'verified'", (booking_id,))
+    return {"ok": True}
+
+
+@router.get("/tickets/{pnr}")
+def find_ticket(pnr: str):
+    """Find a ticket by number, for a passenger who calls to cancel."""
+    with db() as conn:
+        row = conn.execute(TICKET_SQL.replace("SELECT b.id,", "SELECT b.id, b.passenger_phone,", 1) +
+                           " WHERE b.pnr = %s", (pnr.strip().upper(),)).fetchone()
+    if not row:
+        raise HTTPException(404, "ticket not found")
+    return row

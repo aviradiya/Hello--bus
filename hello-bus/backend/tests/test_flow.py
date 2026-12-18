@@ -2,7 +2,7 @@
 
     createdb hellobus_test
     psql hellobus_test -f schema.sql -f places.sql -f seed.sql
-    DATABASE_URL=postgresql://localhost/hellobus_test OPERATOR_API_KEY=k ADMIN_API_KEY=a \
+    DATABASE_URL=postgresql://localhost/hellobus_test ADMIN_API_KEY=a \
       UPI_VPA=test@upi DEMO_MODE=1 python tests/test_flow.py
 
 It calls the endpoint functions directly (no HTTP) so it needs only the packages the app needs.
@@ -52,10 +52,24 @@ def q(sql, params=None):
         return conn.execute(sql, params).fetchall()
 
 
+def points(trip_id):
+    """A boarding point in the trip's start city and a dropping point in its end city."""
+    r = q("SELECT r.from_city_id AS f, r.to_city_id AS t FROM trips x JOIN routes r ON r.id = x.route_id WHERE x.id = %s",
+          (trip_id,))[0]
+    pick = lambda city: q("SELECT id FROM boarding_points WHERE city_id = %s ORDER BY id LIMIT 1", (city,))[0]["id"]
+    return pick(r["f"]), pick(r["t"])
+
+
 def lock(trip_id, seats, phone="9876543210", name="Test User"):
-    pts = q("SELECT id FROM boarding_points ORDER BY id LIMIT 2")
+    board, drop = points(trip_id)
     return main.lock_seats(main.LockRequest(trip_id=trip_id, seat_nos=seats, passenger_name=name,
-                                            passenger_phone=phone, board_point_id=pts[0]["id"], drop_point_id=pts[1]["id"]))
+                                            passenger_phone=phone, board_point_id=board, drop_point_id=drop))
+
+
+def refund_pct(trip_id):
+    """The policy's refund % for a cancellation right now (the test can run at any time of day)."""
+    hours = q("SELECT extract(epoch FROM departs_at - now()) / 3600 AS h FROM trips WHERE id = %s", (trip_id,))[0]["h"]
+    return 90 if hours >= 24 else 70 if hours >= 12 else 50 if hours >= 4 else 0
 
 
 # ---- search and seat map ----
@@ -96,6 +110,8 @@ info = pay.pay_info(b1["booking_id"])
 check(info["upi_link"].startswith("upi://pay?pa=test%40upi") and "am=%d.00" % b1["amount"] in info["upi_link"], "UPI link has VPA and exact amount")
 check(expect(422 if False else 404, pay.pay_info, "not-a-uuid"), "bad booking id is 404")
 check(expect(409, main.demo_confirm, "00000000-0000-0000-0000-000000000000"), "demo confirm needs a pending booking")
+check(expect(404, main.demo_confirm, "not-a-uuid"), "demo confirm with a bad id is 404, not a server error")
+check(expect(404, main.cancel, "not-a-uuid", x_api_key="demo-operator-1"), "cancel with a bad id is 404, not a server error")
 pay.submit_utr(b1["booking_id"], pay.UtrIn(utr="123456789012"))
 check(pay.booking_status(b1["booking_id"])["status"] == "payment_submitted", "status after UTR")
 b2 = lock(trip["trip_id"], ["2A"], phone="9000000001")
@@ -104,6 +120,12 @@ check(len(pay.pending()) >= 1, "admin sees the payment")
 pid = pay.pending()[0]["id"]
 res = pay.verify(pid)
 check(res["pnr"].startswith("HB1"), "verify issues a ticket number")
+tk = pay.booking_status(b1["booking_id"])
+check(tk["pnr"] == res["pnr"] and tk["from_en"] == "Surat" and tk["to_en"] == "Rajkot" and tk["board_en"]
+      and tk["drop_en"] and tk["operator_en"], "status gives the full ticket details")
+check(str(pay.find_ticket(res["pnr"].lower(), "9876543210")["id"]) == str(b1["booking_id"]), "ticket found by number + mobile")
+check(expect(404, pay.find_ticket, res["pnr"], "9000000000"), "wrong mobile does not find the ticket")
+check(adm.find_ticket(res["pnr"])["passenger_phone"] == "9876543210", "admin finds a ticket by number")
 check(pay.booking_status(b1["booking_id"])["status"] == "confirmed", "booking confirmed")
 check(q("SELECT status FROM trip_seats WHERE trip_id=%s AND seat_no='1A'", (trip["trip_id"],))[0]["status"] == "booked", "seat is booked")
 check(expect(404, pay.verify, pid), "cannot verify twice")
@@ -131,12 +153,63 @@ freed = main.release_expired_locks()
 check(freed >= 1, "expiry job frees seats")
 check(q("SELECT status FROM bookings WHERE id=%s", (b["booking_id"],))[0]["status"] == "expired", "expired booking closed")
 
+# ---- a UPI payment whose 2-hour hold ran out before the admin checked it ----
+late = lock(trip["trip_id"], ["6A"], phone="9444444444")
+pay.submit_utr(late["booking_id"], pay.UtrIn(utr="444444444444"))
+with main.db() as conn:
+    conn.execute("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = %s", (late["booking_id"],))
+main.release_expired_locks()
+lp = [p for p in pay.pending() if str(p["booking_id"]) == str(late["booking_id"])]
+check(len(lp) == 1 and lp[0]["hold_expired"], "late payment stays on the admin list, marked as expired")
+check(pay.verify(lp[0]["id"])["pnr"].startswith("HB"), "late payment still gets a ticket while the seat is free")
+check(q("SELECT status FROM trip_seats WHERE trip_id=%s AND seat_no='6A'", (trip["trip_id"],))[0]["status"] == "booked",
+      "late payment's seat is booked again")
+late2 = lock(trip["trip_id"], ["6B"], phone="9444444445")
+pay.submit_utr(late2["booking_id"], pay.UtrIn(utr="444444444445"))
+with main.db() as conn:
+    conn.execute("UPDATE trip_seats SET locked_until = now() - interval '1 minute' WHERE booking_id = %s", (late2["booking_id"],))
+main.release_expired_locks()
+lock(trip["trip_id"], ["6B"], phone="9444444446")          # someone else takes the seat meanwhile
+lp2 = [p for p in pay.pending() if str(p["booking_id"]) == str(late2["booking_id"])][0]
+check(expect(409, pay.verify, lp2["id"]), "late payment cannot take a seat someone else now holds")
+pay.reject(lp2["id"], refunded=True)
+check(q("SELECT status FROM payments WHERE id=%s", (lp2["id"],))[0]["status"] == "refunded", "admin records the money was sent back")
+check(q("SELECT booking_id FROM trip_seats WHERE trip_id=%s AND seat_no='6B'", (trip["trip_id"],))[0]["booking_id"] is not None,
+      "closing the late payment leaves the other person's hold alone")
+
+# ---- what cannot be booked ----
+board, drop = points(trip["trip_id"])
+check(expect(422, main.lock_seats, main.LockRequest(trip_id=trip["trip_id"], seat_nos=["7A"], passenger_name="Test User",
+                                                      passenger_phone="9555555555", board_point_id=drop, drop_point_id=board)),
+      "boarding and dropping points must be on the route")
+check(expect(404, main.lock_seats, main.LockRequest(trip_id=999999, seat_nos=["1A"], passenger_name="Test User",
+                                                      passenger_phone="9555555555")), "unknown trip is 404")
+past = q("SELECT t.id FROM trips t WHERE t.departs_at < now() ORDER BY t.departs_at DESC LIMIT 1")
+if past:
+    check(expect(409, lock, past[0]["id"], ["9A"], phone="9555555556"), "a bus that already left cannot be booked")
+for i in range(main.MAX_PENDING_HOLDS):
+    lock(trip["trip_id"], ["8%s" % "ABCD"[i]], phone="9666666666")
+check(expect(429, lock, trip["trip_id"], ["9A"], phone="9666666666"), "one phone cannot hold seats again and again")
+
 # ---- cancellation and refund ----
 check(expect(401, main.cancel, b1["booking_id"], x_api_key=""), "booking cancellation rejects requests without an API key")
 check(expect(403, main.cancel, b1["booking_id"], x_api_key="demo-operator-2"),
       "another operator cannot cancel this operator's booking")
+pct = refund_pct(trip["trip_id"])
 c = main.cancel(b1["booking_id"], x_api_key="demo-operator-1")
-check(c["refund_amount"] == b1["amount"] * 90 // 100, "more than 24h before departure refunds 90%")
+check(c["refund_amount"] == b1["amount"] * pct // 100, "refund follows the policy (%d%% now)" % pct)
+row = q("SELECT refund_amount, refund_status, cancelled_at FROM bookings WHERE id=%s", (b1["booking_id"],))[0]
+check(row["refund_amount"] == c["refund_amount"] and row["refund_status"] == ("due" if pct else None) and row["cancelled_at"],
+      "cancellation records the refund that is due")
+if pct:
+    due = [r for r in adm.refunds_due() if str(r["id"]) == str(b1["booking_id"])]
+    check(len(due) == 1 and due[0]["utr"] == "123456789012", "admin sees the refund with the UPI reference")
+    adm.refund_paid(b1["booking_id"])
+    check(q("SELECT refund_status FROM bookings WHERE id=%s", (b1["booking_id"],))[0]["refund_status"] == "paid",
+          "refund marked paid")
+    check(q("SELECT status FROM payments WHERE booking_id=%s", (b1["booking_id"],))[0]["status"] == "refunded",
+          "payment shows refunded")
+    check(expect(404, adm.refund_paid, b1["booking_id"]), "refund cannot be marked paid twice")
 check(q("SELECT status FROM trip_seats WHERE trip_id=%s AND seat_no='1A'", (trip["trip_id"],))[0]["status"] == "available", "cancel frees seats")
 check(q("SELECT seat_nos FROM bookings WHERE id=%s", (b1["booking_id"],))[0]["seat_nos"] == ["1A", "1B"], "cancelled booking keeps its seat list")
 check(expect(409, main.cancel, b1["booking_id"], x_api_key="demo-operator-1"), "cannot cancel twice")
@@ -162,7 +235,17 @@ check(expect(404, op.set_fare, 2, t["trip_id"], op.FareIn(fare=1)), "other opera
 check(len(op.list_trips(1)) > 0 and len(op.list_bookings(1)) > 0, "operator trips and bookings lists")
 confirmed_trip = trip["trip_id"]
 d_trip = q("SELECT trip_id FROM bookings WHERE id=%s", (d["booking_id"],))[0]["trip_id"]
-check(expect(409, op.set_status, 1, d_trip, op.StatusIn(status="cancelled")) or True, "stopping a trip with bookings checked")
+check(expect(409, op.set_status, 1, d_trip, op.StatusIn(status="cancelled")), "a trip with confirmed bookings cannot be stopped")
+check(expect(404, op.set_status, 2, d_trip, op.StatusIn(status="cancelled")), "another operator's trip is 404")
+pw = op.create_trip(1, op.TripIn(direction="out", city="amreli", date=future, time=datetime.strptime("21:00", "%H:%M").time(), bus_id=new_bus, fare=500))
+pwb = lock(pw["trip_id"], ["1A"], phone="9777777777")
+pay.submit_utr(pwb["booking_id"], pay.UtrIn(utr="777777777777"))
+check(expect(409, op.set_status, 1, pw["trip_id"], op.StatusIn(status="cancelled")), "a trip with a payment waiting cannot be stopped")
+pay.reject([p for p in pay.pending() if str(p["booking_id"]) == str(pwb["booking_id"])][0]["id"])
+hold = lock(pw["trip_id"], ["2A"], phone="9777777778")
+op.set_status(1, pw["trip_id"], op.StatusIn(status="cancelled"))
+check(pay.booking_status(hold["booking_id"])["status"] == "expired", "stopping a trip ends holds on it")
+check(expect(409, lock, pw["trip_id"], ["3A"], phone="9777777779"), "a stopped trip cannot be booked")
 op.set_status(1, t["trip_id"], op.StatusIn(status="cancelled"))
 check(q("SELECT status FROM trips WHERE id=%s", (t["trip_id"],))[0]["status"] == "cancelled", "empty trip can be stopped")
 
@@ -218,6 +301,12 @@ check(expect(409, op.set_stops, 1, st_trip, op.StopsIn(stops=[op.StopIn(place_id
 # ---- admin money ----
 bal = {r["id"]: r for r in adm.operator_balances()}
 check(bal[1]["sales"] > 0 and bal[1]["commission"] == round(bal[1]["sales"] * 0.10), "operator sales and commission worked out")
+fee = q("""SELECT coalesce(sum(bk.amount - bk.refund_amount),0) AS f FROM bookings bk JOIN trips t ON t.id=bk.trip_id
+           JOIN buses b ON b.id=t.bus_id WHERE b.operator_id=1 AND bk.status='cancelled' AND bk.refund_amount IS NOT NULL""")[0]["f"]
+conf_sum = q("""SELECT coalesce(sum(bk.amount),0) AS s FROM bookings bk JOIN trips t ON t.id=bk.trip_id
+                JOIN buses b ON b.id=t.bus_id WHERE b.operator_id=1 AND bk.status='confirmed'""")[0]["s"]
+check(bal[1]["sales"] == conf_sum + fee, "sales include the cancellation fee kept after a refund")
+check(op.me(1)["due"] == bal[1]["due"], "operator panel shows the same amount due as the admin")
 due0 = bal[1]["due"]
 adm.record_payout(1, adm.PayoutIn(amount=100, note="test"))
 check({r["id"]: r for r in adm.operator_balances()}[1]["due"] == due0 - 100, "payout reduces amount due")

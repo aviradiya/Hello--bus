@@ -138,6 +138,19 @@ body{margin:0}
 .sug{text-align:left;padding:10px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--fg,inherit);font:inherit;cursor:pointer;min-height:44px}
 .sug:last-child{border-bottom:0}.sug small{color:var(--muted,#667);margin-left:6px}
 .sug:hover,.sug:focus-visible{background:var(--accent-soft,rgba(128,128,128,.12))}
+.hbtns{display:flex;align-items:center;gap:8px}
+.mybtn{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:600;color:var(--brand)}
+.mybtn[aria-pressed="true"]{border-color:var(--brand)}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.ticket.off{opacity:.85}
+.ok.no{background:var(--muted)}
+.panel .lookup{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end;margin:10px 0}
+@media (max-width:520px){.panel .lookup{grid-template-columns:1fr}.top{flex-wrap:wrap}}
+@media print{
+  .top,.search,.hero,.panel,.list>.bus,.row,.back{display:none!important}
+  body{background:#fff;color:#000}
+  .ticket{border-color:#000;break-inside:avoid;margin-bottom:12px}
+}
 </style>
 </head>
 <body>

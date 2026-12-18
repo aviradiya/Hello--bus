@@ -5,11 +5,15 @@ var app=document.getElementById('app');
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function ls(k){try{return localStorage.getItem(k)||''}catch(e){return ''}}
 function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+// The secret key is kept only for this browser tab (sessionStorage), never on the phone after it closes.
+function ssGet(k){try{return sessionStorage.getItem(k)||''}catch(e){return ''}}
+function ssSet(k,v){try{if(v)sessionStorage.setItem(k,v);else sessionStorage.removeItem(k)}catch(e){}}
+try{localStorage.removeItem('hb_key')}catch(e){}
 function iso(d){var x=new Date(d);x.setMinutes(x.getMinutes()-x.getTimezoneOffset());return x.toISOString().slice(0,10)}
 function day(n){var d=new Date();d.setDate(d.getDate()+n);return iso(d)}
 function money(n){return '₹'+Math.round(n).toLocaleString('en-IN')}
 var TYPE={ac_sleeper:['AC સ્લીપર',27],nonac_sleeper:['નોન-AC સ્લીપર',27],ac_seater:['AC સીટર',40]};
-var S={op:ls('hb_op'),key:ls('hb_key'),tab:'trips',filter:'all',me:null,buses:[],trips:[],bookings:[],cities:[],msg:'',kind:'',loading:false,authed:false};
+var S={op:ls('hb_op'),key:ssGet('hb_key'),tab:'trips',filter:'all',me:null,buses:[],trips:[],bookings:[],cities:[],msg:'',kind:'',loading:false,authed:false};
 
 function call(path,opt){
   opt=opt||{};opt.headers=Object.assign({'X-Api-Key':S.key},opt.headers||{});
@@ -27,6 +31,8 @@ function errText(e){
     'this registration number is already added':'આ નંબર પ્લેટ પહેલેથી ઉમેરેલી છે.',
     'departure must be in the future':'ઉપડવાનો સમય ભવિષ્યનો હોવો જોઈએ.',
     'cancel the confirmed bookings (with refunds) before stopping this trip':'આ ટ્રીપમાં કન્ફર્મ બુકિંગ છે. પહેલા તેમને રદ કરો, પછી ટ્રીપ બંધ કરો.',
+    'a payment for this trip is waiting for verification':'આ ટ્રીપની એક ચુકવણી ચકાસણી માટે બાકી છે. હેલો બસ ચકાસે પછી ફરી પ્રયાસ કરો.',
+    'only confirmed bookings can be cancelled':'આ બુકિંગ પહેલેથી રદ થયેલું છે.',
     'invalid api key':'API કી સાચી નથી.'};
   return map[e.detail]||'કંઈક ભૂલ થઈ. ફરી પ્રયાસ કરો.';
 }
@@ -39,12 +45,12 @@ function load(){
   S.loading=true;render();
   var base='/operator/'+encodeURIComponent(S.op);
   return Promise.all([call(base+'/me'),call(base+'/buses'),call(base+'/trips'),call(base+'/bookings'),fetch(API+'/cities').then(function(r){return r.json()})])
-  .then(function(r){S.me=r[0];S.buses=r[1];S.trips=r[2];S.bookings=r[3];S.cities=r[4];S.authed=true;S.loading=false;lsSet('hb_op',S.op);lsSet('hb_key',S.key);render()})
+  .then(function(r){S.me=r[0];S.buses=r[1];S.trips=r[2];S.bookings=r[3];S.cities=r[4];S.authed=true;S.loading=false;lsSet('hb_op',S.op);ssSet('hb_key',S.key);render()})
   .catch(function(e){S.loading=false;S.authed=false;say(errText(e),'err');render()});
 }
 function reloadData(){
   var base='/operator/'+encodeURIComponent(S.op);
-  return Promise.all([call(base+'/buses'),call(base+'/trips'),call(base+'/bookings')]).then(function(r){S.buses=r[0];S.trips=r[1];S.bookings=r[2]});
+  return Promise.all([call(base+'/buses'),call(base+'/trips'),call(base+'/bookings'),call(base+'/me')]).then(function(r){S.buses=r[0];S.trips=r[1];S.bookings=r[2];S.me=r[3]});
 }
 function loginView(){
   return '<header class="top"><div class="who"><div><h1>હેલો બસ ઓપરેટર પેનલ</h1><small>લૉગિન</small></div></div></header>'+
@@ -63,7 +69,7 @@ function header(){
 }
 function conf(){return S.bookings.filter(function(b){return b.status==='confirmed'})}
 function stats(){
-  var c=conf(),gross=c.reduce(function(s,b){return s+b.amount},0);
+  var c=conf(),gross=S.me?S.me.sales:0;
   var active=S.trips.filter(function(t){return t.status==='scheduled'}).length;
   var seats=c.reduce(function(s,b){return s+b.seat_nos.length},0);
   return '<div class="stats"><div class="stat"><small>ચાલુ ટ્રીપ</small><b>'+active+'</b></div><div class="stat"><small>કન્ફર્મ બુકિંગ</small><b>'+c.length+'</b></div><div class="stat"><small>વેચાયેલી સીટ</small><b>'+seats+'</b></div><div class="stat"><small>કુલ આવક</small><b>'+money(gross)+'</b></div></div>';
@@ -106,15 +112,18 @@ function bookingsTab(){
   var rows=list.map(function(b){
     return '<tr><td>'+esc(b.pnr||'–')+'<span class="sub">'+esc(fmtDT(b.departs_at))+'</span></td><td>'+esc(b.passenger_name)+'<span class="sub">'+esc(b.passenger_phone)+'</span></td>'+
     '<td>'+esc(routeText(b.from_slug,b.to_slug))+'</td><td>'+esc(b.seat_nos.join(', '))+'</td><td class="num">'+money(b.amount)+'</td>'+
-    '<td><span class="pill '+(b.status==='confirmed'?'ok':'bad')+'">'+(b.status==='confirmed'?'કન્ફર્મ':'રદ')+'</span></td>'+
+    '<td><span class="pill '+(b.status==='confirmed'?'ok':'bad')+'">'+(b.status==='confirmed'?'કન્ફર્મ':'રદ')+'</span>'+
+    (b.status==='cancelled'&&b.refund_amount!=null?'<span class="sub">રિફંડ '+money(b.refund_amount)+(b.refund_status==='due'?' (બાકી)':b.refund_status==='paid'?' (ચૂકવ્યું)':'')+'</span>':'')+'</td>'+
     '<td>'+(b.status==='confirmed'?'<button class="ghost danger" data-act="cancel" data-id="'+esc(b.id)+'">રદ કરો</button>':'')+'</td></tr>'}).join('');
-  var c=conf(),gross=c.reduce(function(s,b){return s+b.amount},0),pct=S.me?+S.me.commission_pct:0,com=gross*pct/100;
+  var m=S.me||{sales:0,commission:0,paid:0,due:0,commission_pct:0};
   var chips=[['all','બધી'],['confirmed','કન્ફર્મ'],['cancelled','રદ']].map(function(x){return '<button class="chip" data-act="filter" data-v="'+x[0]+'" aria-pressed="'+(f===x[0])+'">'+x[1]+'</button>'}).join('');
   return '<section class="panel"><h2>બુકિંગ</h2><div class="filters">'+chips+'</div><div class="scroll"><table><thead><tr><th>PNR</th><th>મુસાફર</th><th>રૂટ</th><th>સીટ</th><th class="num">રકમ</th><th>સ્થિતિ</th><th></th></tr></thead><tbody>'+
   (rows||'<tr><td colspan="7">કોઈ બુકિંગ નથી.</td></tr>')+'</tbody></table></div>'+msgHTML()+'</section>'+
-  '<section class="panel"><h2>કમાણી</h2><div class="pay"><div><span>કુલ આવક (કન્ફર્મ બુકિંગ)</span><span>'+money(gross)+'</span></div>'+
-  '<div><span>હેલો બસ કમિશન ('+pct+'%)</span><span>− '+money(com)+'</span></div>'+
-  '<div class="tot"><span>તમને ચૂકવવાના</span><span>'+money(gross-com)+'</span></div></div></section>';
+  '<section class="panel"><h2>કમાણી</h2><div class="pay"><div><span>કુલ વેચાણ</span><span>'+money(m.sales)+'</span></div>'+
+  '<div><span>હેલો બસ કમિશન ('+(+m.commission_pct)+'%)</span><span>− '+money(m.commission)+'</span></div>'+
+  '<div><span>હેલો બસે ચૂકવી દીધેલા</span><span>− '+money(m.paid)+'</span></div>'+
+  '<div class="tot"><span>હજી લેવાના બાકી</span><span>'+money(m.due)+'</span></div></div>'+
+  '<p class="note" style="margin-top:10px">વેચાણ = કન્ફર્મ બુકિંગ + રદ થયેલી ટિકિટમાંથી મુસાફરને પરત ન કરેલી રકમ (કેન્સલેશન ચાર્જ).</p></section>';
 }
 function render(){
   document.documentElement.lang='gu';
@@ -129,12 +138,13 @@ app.addEventListener('click',function(e){
   var t=e.target.closest('[data-act]');if(!t)return;
   var a=t.dataset.act,base='/operator/'+encodeURIComponent(S.op);
   if(a==='login'){S.op=val('l-op').trim();S.key=val('l-key');S.msg='';load();return}
-  if(a==='logout'){S.authed=false;S.key='';lsSet('hb_key','');S.msg='';render();return}
+  if(a==='logout'){S.authed=false;S.key='';ssSet('hb_key','');S.msg='';render();return}
   if(a==='tab'){S.tab=t.dataset.v;S.msg=''}
   else if(a==='filter'){S.filter=t.dataset.v}
-  else if(a==='toggle'){call(base+'/trips/'+t.dataset.id+'/status',{method:'POST',body:JSON.stringify({status:t.dataset.to})}).then(function(){return done('ટ્રીપની સ્થિતિ બદલાઈ.')}).catch(fail);return}
+  else if(a==='toggle'){if(t.dataset.to==='cancelled'&&!confirm('આ ટ્રીપ બંધ કરવી છે? ગ્રાહકો તેમાં બુકિંગ કરી શકશે નહીં.'))return;call(base+'/trips/'+t.dataset.id+'/status',{method:'POST',body:JSON.stringify({status:t.dataset.to})}).then(function(){return done('ટ્રીપની સ્થિતિ બદલાઈ.')}).catch(fail);return}
   else if(a==='cancel'){
-    call('/bookings/'+t.dataset.id+'/cancel',{method:'POST'}).then(function(r){return done('બુકિંગ રદ થયું. મુસાફરને રિફંડ: '+money(r.refund_amount)+'.')}).catch(fail);return}
+    if(!confirm('આ બુકિંગ રદ કરવું છે? સીટ ખાલી થશે અને નિયમ મુજબ રિફંડ ગણાશે. આ પાછું ફેરવી શકાશે નહીં.'))return;
+    call('/bookings/'+t.dataset.id+'/cancel',{method:'POST'}).then(function(r){return done('બુકિંગ રદ થયું. મુસાફરને રિફંડ: '+money(r.refund_amount)+'. હેલો બસ મુસાફરને રકમ પરત કરશે.')}).catch(fail);return}
   else if(a==='addtrip'){
     var fare=+val('f-fare');
     if(!val('f-date')||!val('f-time')){say('તારીખ અને સમય લખો.','err')}

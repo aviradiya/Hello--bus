@@ -11,10 +11,17 @@ function api(path,opt){
     });
   });
 }
+function lsGet(k,d){try{var v=localStorage.getItem(k);return v===null?d:JSON.parse(v)}catch(e){return d}}
+function lsPut(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+// Bookings made on this phone, so a ticket is never lost when the page is closed: [{id, at}]
+function saved(){var l=lsGet('hb_bookings',[]);return Array.isArray(l)?l:[]}
+function saveBooking(id){var l=saved().filter(function(x){return x.id!==id});l.unshift({id:id,at:Date.now()});lsPut('hb_bookings',l.slice(0,20))}
+function forgetBooking(id){lsPut('hb_bookings',saved().filter(function(x){return x.id!==id}))}
+var SUPPORT=window.HELLOBUS_SUPPORT_PHONE||'';
 var TYPE={ac_sleeper:['AC સ્લીપર','AC Sleeper'],nonac_sleeper:['નોન-AC સ્લીપર','Non-AC Sleeper'],ac_seater:['AC સીટર','AC Seater']};
 function iso(d){var x=new Date(d);x.setMinutes(x.getMinutes()-x.getTimezoneOffset());return x.toISOString().slice(0,10)}
 function addDays(n){var d=new Date();d.setDate(d.getDate()+n);return iso(d)}
-var S={lang:'gu',dir:'out',city:'rajkot',date:addDays(1),cities:[],trips:[],loading:true,err:'',ftype:'all',sort:'time',
+var S={lang:lsGet('hb_lang','gu')==='en'?'en':'gu',mine:[],mineBusy:false,mineErr:'',lk:{pnr:'',phone:''},payRoute:'',pollN:0,dir:'out',city:'rajkot',date:addDays(1),cities:[],trips:[],loading:true,err:'',ftype:'all',sort:'time',
   view:'results',trip:null,seatList:[],points:[],picked:[],boardId:0,dropId:0,name:'',phone:'',formErr:'',ticket:null,busy:false,scroll:false,pay:null,utr:'',payErr:'',bookingId:'',mode:'city',vf:null,vt:null,vq:{f:'',t:''},vs:{f:[],t:[]}};
 var token=0;
 function L(g,e){return S.lang==='gu'?g:e}
@@ -34,13 +41,14 @@ function routeText(){return S.mode==='village'?pn(S.vf)+' → '+pn(S.vt):cityNam
 function boardPts(){return S.points.filter(function(p){return p.city===fromSlug()})}
 function dropPts(){return S.points.filter(function(p){return p.city===toSlug()})}
 function ptName(p){return S.lang==='gu'?p.name_gu:p.name_en}
-function resetPick(){S.trip=null;S.seatList=[];S.points=[];S.picked=[];S.formErr='';S.ticket=null;S.busy=false;S.pay=null;S.utr='';S.payErr='';S.bookingId='';stopPoll()}
+function resetPick(){S.trip=null;S.seatList=[];S.points=[];S.picked=[];S.formErr='';S.ticket=null;S.busy=false;S.pay=null;S.utr='';S.payErr='';S.bookingId='';S.payRoute='';stopPoll()}
 
 function header(){
   return '<header class="top"><div class="brand">'+
   '<svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true"><rect width="40" height="40" rx="10" fill="var(--accent)"/><rect x="9" y="9" width="22" height="19" rx="4" fill="var(--accent-ink)"/><rect x="12" y="12" width="16" height="7" rx="2" fill="var(--accent)"/><circle cx="14" cy="23" r="1.8" fill="var(--accent)"/><circle cx="26" cy="23" r="1.8" fill="var(--accent)"/><rect x="11" y="29" width="5" height="4" rx="1.5" fill="var(--accent-ink)"/><rect x="24" y="29" width="5" height="4" rx="1.5" fill="var(--accent-ink)"/></svg>'+
   '<div><b>'+L('હેલો બસ','Hello Bus')+'</b><small>'+L('Hello Bus','હેલો બસ')+'</small></div></div>'+
-  '<div class="lang" role="group" aria-label="Language"><button data-act="lang" data-v="gu" aria-pressed="'+(S.lang==='gu')+'">ગુજરાતી</button><button data-act="lang" data-v="en" aria-pressed="'+(S.lang==='en')+'">English</button></div></header>';
+  '<div class="hbtns"><button class="mybtn" data-act="mine" aria-pressed="'+(S.view==='mine')+'">'+L('મારી ટિકિટ','My tickets')+'</button>'+
+  '<div class="lang" role="group" aria-label="Language"><button data-act="lang" data-v="gu" aria-pressed="'+(S.lang==='gu')+'">ગુજરાતી</button><button data-act="lang" data-v="en" aria-pressed="'+(S.lang==='en')+'">English</button></div></div></header>';
 }
 function vfield(k,label){
   var sel=k==='f'?S.vf:S.vt,list=S.vs[k]||[];
@@ -139,30 +147,101 @@ function seatsView(){
   (S.formErr?'<p class="err" role="alert">'+esc(S.formErr)+'</p>':'')+
   '<button class="book" data-act="book"'+(S.busy?' disabled':'')+'>'+(S.busy?L('રાહ જુઓ…','Please wait…'):L('ટિકિટ બુક કરો','Book ticket'))+'</button></section></div>';
 }
+function tkRoute(tk){return L(tk.from_gu,tk.from_en)+' → '+L(tk.to_gu,tk.to_en)}
+function tkText(tk){
+  return L('હેલો બસ ટિકિટ','Hello Bus ticket')+' '+tk.pnr+'\n'+tkRoute(tk)+'\n'+fmtDate(ymd(tk.departs_at))+' '+fmtTime(tk.departs_at)+'\n'+
+    L('સીટ','Seats')+': '+tk.seat_nos.join(', ')+'\n'+L('ચડવાનું','Boarding')+': '+L(tk.board_gu||'',tk.board_en||'')+'\n'+
+    L('મુસાફર','Passenger')+': '+tk.passenger_name+'\n'+L('કુલ','Total')+': '+money(tk.amount);
+}
+function statusText(tk){
+  if(tk.status==='confirmed')return tk.demo?L('બુકિંગ થઈ ગયું (ડેમો)','Booked (demo)'):L('બુકિંગ કન્ફર્મ','Booking confirmed');
+  if(tk.status==='cancelled')return L('રદ થયેલી','Cancelled');
+  if(tk.status==='payment_submitted')return L('ચુકવણી ચકાસણી બાકી','Payment being checked');
+  if(tk.status==='pending')return L('ચુકવણી બાકી','Payment not done');
+  return L('સમય પૂરો થયો','Expired');
+}
+function ticketCard(tk,inList){
+  var ok=tk.status==='confirmed';
+  var refund=tk.status==='cancelled'&&tk.refund_amount?'<p class="meta">'+L('રિફંડ ','Refund ')+money(tk.refund_amount)+' · '+
+    (tk.refund_status==='paid'?L('પરત ચૂકવાઈ ગયું','paid back'):L('થોડા દિવસમાં તમારા UPI ખાતામાં પરત આવશે','will be sent back to your UPI account in a few days'))+'</p>':'';
+  var btns=ok?'<button class="pick" data-act="share" data-id="'+esc(tk.id)+'">'+L('શેર કરો','Share')+'</button>'+
+    '<button class="pick" data-act="print">'+L('પ્રિન્ટ','Print')+'</button>':'';
+  if(!inList)btns+='<button class="pick" data-act="again">'+L('નવી બુકિંગ','New booking')+'</button>';
+  return '<article class="ticket'+(ok?'':' off')+'"><div class="tmain"><span class="ok'+(ok?'':' no')+'">'+esc(statusText(tk))+'</span>'+
+  '<h2>'+esc(tkRoute(tk))+'</h2><dl class="kv">'+
+  '<dt>'+L('તારીખ','Date')+'</dt><dd>'+esc(fmtDate(ymd(tk.departs_at)))+'</dd>'+
+  '<dt>'+L('સમય','Time')+'</dt><dd>'+fmtTime(tk.departs_at)+' → '+fmtTime(tk.arrives_at)+'</dd>'+
+  '<dt>'+L('બસ','Bus')+'</dt><dd>'+esc(L(tk.operator_gu,tk.operator_en))+', '+esc(typeName(tk.bus_type))+'</dd>'+
+  '<dt>'+L('મુસાફર','Passenger')+'</dt><dd>'+esc(tk.passenger_name)+'</dd>'+
+  '<dt>'+L('સીટ','Seats')+'</dt><dd>'+esc(tk.seat_nos.join(', '))+'</dd>'+
+  '<dt>'+L('ચડવાનું','Boarding')+'</dt><dd>'+esc(L(tk.board_gu||'–',tk.board_en||'–'))+'</dd>'+
+  '<dt>'+L('ઉતરવાનું','Dropping')+'</dt><dd>'+esc(L(tk.drop_gu||'–',tk.drop_en||'–'))+'</dd></dl>'+refund+
+  (tk.demo?'<p class="meta">'+L('આ ડેમો બુકિંગ છે. કોઈ ચુકવણી કે સાચી ટિકિટ બની નથી.','This is a demo booking. No payment was taken and no real ticket was issued.')+'</p>':
+   ok?'<p class="meta">'+L('બસમાં ચડતી વખતે આ ટિકિટ નંબર બતાવો. આ ટિકિટ "મારી ટિકિટ" માં સચવાયેલી છે.','Show this ticket number when you board. It is saved under "My tickets".')+'</p>':'')+
+  (btns?'<div class="row">'+btns+'</div>':'')+'</div>'+
+  '<div class="tstub"><small class="meta">'+L('ટિકિટ નં.','Ticket no.')+'</small><b>'+esc(tk.pnr||'–')+'</b><small class="meta">'+L('કુલ','Total')+'</small><b>'+money(tk.amount)+'</b></div></article>';
+}
 function doneView(){
-  if(!S.ticket||!S.trip){S.view='results';return results()}
-  var t=S.trip,bp=boardPts().filter(function(p){return p.id===+S.boardId})[0],dp=dropPts().filter(function(p){return p.id===+S.dropId})[0];
-  var boarding=S.mode==='village'?pn(S.vf):(bp?ptName(bp):'');
-  var dropping=S.mode==='village'?pn(S.vt):(dp?ptName(dp):'');
-  return '<article class="ticket"><div class="tmain"><span class="ok">'+(S.ticket.demo?L('બુકિંગ થઈ ગયું (ડેમો)','Booked (demo)'):L('બુકિંગ કન્ફર્મ','Booking confirmed'))+'</span>'+
-  '<h2>'+esc(routeText())+'</h2><dl class="kv">'+
-  '<dt>'+L('તારીખ','Date')+'</dt><dd>'+esc(fmtDate(S.date))+'</dd>'+
-  '<dt>'+L('સમય','Time')+'</dt><dd>'+fmtTime(t.departs_at)+' → '+fmtTime(t.arrives_at)+'</dd>'+
-  '<dt>'+L('બસ','Bus')+'</dt><dd>'+esc(opName(t))+', '+esc(typeName(t.bus_type))+'</dd>'+
-  '<dt>'+L('મુસાફર','Passenger')+'</dt><dd>'+esc(S.name)+' · '+esc(S.phone)+'</dd>'+
-  '<dt>'+L('સીટ','Seats')+'</dt><dd>'+esc(S.ticket.seats.join(', '))+'</dd>'+
-  '<dt>'+L('ચડવાનું','Boarding')+'</dt><dd>'+esc(boarding)+'</dd>'+
-  '<dt>'+L('ઉતરવાનું','Dropping')+'</dt><dd>'+esc(dropping)+'</dd></dl>'+
-  (S.ticket.demo?'<p class="meta">'+L('આ ડેમો બુકિંગ છે. કોઈ ચુકવણી કે સાચી ટિકિટ બની નથી.','This is a demo booking. No payment was taken and no real ticket was issued.')+'</p>':'<p class="meta">'+L('બસમાં ચડતી વખતે આ ટિકિટ નંબર બતાવો.','Show this ticket number when you board.')+'</p>')+
-  '<button class="pick" data-act="again" style="justify-self:start">'+L('નવી બુકિંગ','New booking')+'</button></div>'+
-  '<div class="tstub"><small class="meta">'+L('ટિકિટ નં.','Ticket no.')+'</small><b>'+esc(S.ticket.pnr)+'</b><small class="meta">'+L('કુલ','Total')+'</small><b>'+money(S.ticket.amount)+'</b></div></article>';
+  if(!S.ticket){S.view='results';return results()}
+  return ticketCard(S.ticket,false);
+}
+function supportLine(){
+  return '<p class="note">'+L('ટિકિટ રદ કરવા','To cancel a ticket')+(SUPPORT?L(' હેલો બસને ',', call Hello Bus on ')+'<a href="tel:'+esc(SUPPORT)+'">'+esc(SUPPORT)+'</a>'+L(' પર ફોન કરો.','.'):L(' હેલો બસ અથવા બસ ઓપરેટરનો સંપર્ક કરો.',', contact Hello Bus or the bus operator.'))+
+  ' '+L('રિફંડ: 24 કલાકથી વધુ પહેલાં 90%, 12-24 કલાક 70%, 4-12 કલાક 50%, 4 કલાકથી ઓછા 0%.','Refund: more than 24h before 90%, 12-24h 70%, 4-12h 50%, under 4h 0%.')+'</p>';
+}
+function mineView(){
+  var form='<section class="panel"><h2>'+L('ટિકિટ શોધો','Find a ticket')+'</h2><form class="form lookup" onsubmit="return false">'+
+    '<div class="field"><label for="lpnr">'+L('ટિકિટ નંબર','Ticket number')+'</label><input id="lpnr" data-bind="lpnr" placeholder="HB100001" autocapitalize="characters" value="'+esc(S.lk.pnr)+'"></div>'+
+    '<div class="field"><label for="lphone">'+L('મોબાઇલ નંબર','Mobile number')+'</label><input id="lphone" data-bind="lphone" inputmode="numeric" maxlength="10" value="'+esc(S.lk.phone)+'"></div>'+
+    '<button class="go" data-act="lookup" type="button">'+L('શોધો','Find')+'</button></form>'+
+    (S.mineErr?'<p class="err" role="alert">'+esc(S.mineErr)+'</p>':'')+supportLine()+'</section>';
+  if(S.mineBusy&&!S.mine.length)return form+'<p class="status" role="status">'+L('લોડ થઈ રહ્યું છે…','Loading…')+'</p>';
+  if(!S.mine.length)return form+'<p class="meta">'+L('આ ફોન પર હજી કોઈ બુકિંગ નથી.','No bookings on this phone yet.')+'</p>';
+  return form+'<div class="list">'+S.mine.map(function(tk){
+    if(tk.status==='confirmed'||tk.status==='cancelled')return ticketCard(tk,true);
+    var act=tk.status==='pending'?'<button class="pick" data-act="resume" data-id="'+esc(tk.id)+'">'+L('ચુકવણી પૂરી કરો','Finish payment')+'</button>':
+      tk.status==='payment_submitted'?'<button class="pick" data-act="waitfor" data-id="'+esc(tk.id)+'">'+L('સ્થિતિ જુઓ','See status')+'</button>':
+      '<button class="pick" data-act="forget" data-id="'+esc(tk.id)+'">'+L('યાદીમાંથી કાઢો','Remove')+'</button>';
+    var note=tk.status==='expired'?'<p class="meta">'+L('સીટનો સમય પૂરો થયો. રકમ કપાઈ ગઈ હોય તો હેલો બસનો સંપર્ક કરો.','The seat hold ran out. If money was deducted, please contact Hello Bus.')+'</p>':'';
+    return '<article class="bus"><div class="bus-head"><div><h3>'+esc(tkRoute(tk))+'</h3><p class="meta">'+esc(fmtDate(ymd(tk.departs_at)))+' · '+fmtTime(tk.departs_at)+' · '+esc(tk.seat_nos.join(', '))+'</p></div>'+
+    '<div class="fare"><b>'+money(tk.amount)+'</b><small>'+esc(statusText(tk))+'</small></div></div>'+note+'<div class="bus-foot"><span></span>'+act+'</div></article>';
+  }).join('')+'</div>';
+}
+function loadMine(){
+  var ids=saved();S.mineBusy=true;render();
+  return Promise.all(ids.map(function(x){
+    return api('/bookings/'+x.id+'/status').catch(function(e){if(e.status===404)forgetBooking(x.id);return null});
+  })).then(function(r){S.mine=r.filter(Boolean);S.mineBusy=false;if(S.view==='mine')render();return S.mine});
+}
+function lookup(){
+  var pnr=S.lk.pnr.trim().toUpperCase(),ph=S.lk.phone;
+  if(!/^HB\d+$/.test(pnr)||!/^[6-9]\d{9}$/.test(ph)){S.mineErr=L('સાચો ટિકિટ નંબર (HB…) અને 10 અંકનો મોબાઇલ નંબર લખો.','Enter the ticket number (HB…) and the 10-digit mobile number.');render();return}
+  S.mineErr='';S.mineBusy=true;render();
+  api('/tickets/'+encodeURIComponent(pnr)+'?phone='+ph).then(function(tk){
+    saveBooking(tk.id);S.lk={pnr:'',phone:''};return loadMine();
+  }).catch(function(e){S.mineBusy=false;S.mineErr=e.status===404?L('આ નંબર અને મોબાઇલની કોઈ ટિકિટ મળી નથી.','No ticket found for that number and mobile.'):netErr(e);render()});
+}
+function resume(id){
+  var tk=S.mine.filter(function(x){return x.id===id})[0];if(!tk)return;
+  api('/bookings/'+id+'/pay-info').then(function(p){
+    resetPick();S.bookingId=id;S.pay=p;S.picked=tk.seat_nos.slice();S.payRoute=tkRoute(tk);S.view='pay';S.scroll=true;render();
+  }).catch(function(e){S.mineErr=e.status===409?L('સીટનો સમય પૂરો થયો. ફરી બુક કરો.','The seat hold ran out. Please book again.'):netErr(e);loadMine()});
+}
+function shareTicket(id){
+  var tk=(S.ticket&&S.ticket.id===id)?S.ticket:S.mine.filter(function(x){return x.id===id})[0];if(!tk)return;
+  var text=tkText(tk);
+  if(navigator.share){navigator.share({title:L('હેલો બસ ટિકિટ','Hello Bus ticket'),text:text}).catch(function(){});return}
+  if(navigator.clipboard){navigator.clipboard.writeText(text).then(function(){alert(L('ટિકિટની વિગત કૉપિ થઈ ગઈ. WhatsApp માં પેસ્ટ કરો.','Ticket details copied. Paste them in WhatsApp.'))}).catch(function(){});return}
+  window.prompt(L('ટિકિટની વિગત','Ticket details'),text);
 }
 var pollTimer=null;
 function stopPoll(){if(pollTimer){clearTimeout(pollTimer);pollTimer=null}}
+// Every 8 seconds for the first 5 minutes, then every 30 seconds.
+function pollLater(){S.pollN++;pollTimer=setTimeout(checkStatus,S.pollN<40?8000:30000)}
 function payView(){
   if(!S.pay){S.view='results';return results()}
   var p=S.pay;
-  return '<div class="rh"><h2>'+L('ચુકવણી કરો','Pay for your ticket')+'</h2><span>'+esc(routeText())+' · '+esc(S.picked.join(', '))+'</span></div>'+
+  return '<div class="rh"><h2>'+L('ચુકવણી કરો','Pay for your ticket')+'</h2><span>'+esc(S.payRoute||routeText())+' · '+esc(S.picked.join(', '))+'</span></div>'+
   '<div class="cols"><section class="panel"><h3>'+L('પગલું 1: UPI એપથી ચૂકવો','Step 1: Pay with a UPI app')+'</h3>'+
   '<div class="sum"><div class="tot"><span>'+L('કુલ રકમ','Amount')+'</span><span>'+money(p.amount)+'</span></div>'+
   '<div><span>UPI ID</span><span>'+esc(p.upi_id)+'</span></div>'+
@@ -178,7 +257,7 @@ function payView(){
 }
 function waitView(){
   return '<section class="panel" style="max-width:560px"><h2>'+L('ચુકવણી ચકાસણી ચાલુ છે','We are checking your payment')+'</h2>'+
-  '<p>'+L('ચકાસણીમાં થોડી મિનિટ લાગી શકે. આ પેજ ખુલ્લું રાખો, ટિકિટ કન્ફર્મ થતા અહીં જ દેખાશે.','This can take a few minutes. Keep this page open. Your ticket will appear here once it is confirmed.')+'</p>'+
+  '<p>'+L('ચકાસણીમાં થોડી મિનિટ લાગી શકે. ટિકિટ કન્ફર્મ થતા અહીં જ દેખાશે. પેજ બંધ થઈ જાય તો પણ ચિંતા નહીં: ફરી ખોલીને "મારી ટિકિટ" જુઓ.','This can take a few minutes. Your ticket will appear here once it is confirmed. If you close the page, open it again and look under "My tickets".')+'</p>'+
   '<p class="status" role="status">'+L('સ્થિતિ: ચકાસણી બાકી','Status: waiting for verification')+'</p>'+
   '<button class="pick" data-act="checkstatus" style="justify-self:start">'+L('સ્થિતિ તપાસો','Check status')+'</button></section>';
 }
@@ -187,26 +266,27 @@ function checkStatus(){
   if(!S.bookingId||S.view!=='wait')return;
   api('/bookings/'+S.bookingId+'/status').then(function(b){
     if(S.view!=='wait')return;
-    if(b.status==='confirmed'){S.ticket={pnr:b.pnr,amount:b.amount,seats:b.seat_nos,demo:false};S.view='done';S.scroll=true;render()}
+    if(b.status==='confirmed'){S.ticket=b;S.view='done';S.scroll=true;render()}
     else if(b.status==='expired'||b.status==='cancelled'){resetPick();S.view='results';S.loading=false;S.err=L('ચુકવણી ચકાસાઈ નહીં કે સમય પૂરો થયો. રકમ કપાઈ ગઈ હોય તો હેલો બસનો સંપર્ક કરો.','We could not verify the payment, or the hold expired. If money was deducted, please contact Hello Bus.');render()}
-    else{pollTimer=setTimeout(checkStatus,8000)}
-  }).catch(function(){pollTimer=setTimeout(checkStatus,8000)});
+    else{pollLater()}
+  }).catch(pollLater);
 }
 function submitUtr(){
   if(!/^\d{12}$/.test(S.utr)){S.payErr=L('12 અંકનો UTR નંબર લખો.','Enter the 12-digit UTR number.');render();return}
   S.busy=true;S.payErr='';render();
   api('/bookings/'+S.bookingId+'/submit-utr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({utr:S.utr})}).then(function(){
-    S.busy=false;S.view='wait';S.scroll=true;render();pollTimer=setTimeout(checkStatus,6000);
+    S.busy=false;S.view='wait';S.scroll=true;S.pollN=0;render();pollTimer=setTimeout(checkStatus,6000);
   }).catch(function(e){
     S.busy=false;
     S.payErr=e.status===409?L('આ UTR પહેલેથી વપરાયેલો છે કે સીટનો સમય પૂરો થયો.','This UTR was already used, or the seat hold expired.'):
       e.status===429?L('તમારી ઘણી ચુકવણી ચકાસણી માટે બાકી છે. થોડી રાહ જુઓ.','You have too many payments waiting. Please wait.'):netErr(e);
+    if(e.status===409){S.utr=''}
     render();
   });
 }
 function render(){
-  var v=S.view==='seats'?seatsView():S.view==='pay'?payView():S.view==='wait'?waitView():S.view==='done'?doneView():results();
-  app.innerHTML=header()+searchBox()+'<div id="view">'+v+'</div>';
+  var v=S.view==='seats'?seatsView():S.view==='pay'?payView():S.view==='wait'?waitView():S.view==='done'?doneView():S.view==='mine'?mineView():results();
+  app.innerHTML=header()+(S.view==='mine'?'':searchBox())+'<div id="view">'+v+'</div>';
   document.documentElement.lang=S.lang==='gu'?'gu':'en';
   if(S.scroll){S.scroll=false;try{document.getElementById('view').scrollIntoView({block:'start'})}catch(e){}}
 }
@@ -254,11 +334,11 @@ function book(){
   var post=function(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})};
   post('/bookings/lock',{trip_id:S.trip.trip_id,seat_nos:S.picked,passenger_name:S.name.trim(),passenger_phone:ph,board_point_id:S.mode==='village'?null:+S.boardId,drop_point_id:S.mode==='village'?null:+S.dropId,from_place_id:S.mode==='village'?S.vf.id:null,to_place_id:S.mode==='village'?S.vt.id:null})
   .then(function(lk){
-    S.bookingId=lk.booking_id;
+    S.bookingId=lk.booking_id;saveBooking(lk.booking_id);S.payRoute=routeText();
     if(window.HELLOBUS_DEMO){
       // Testing only: the server must run with DEMO_MODE=1.
-      return post('/bookings/'+lk.booking_id+'/demo-confirm').then(function(c){
-        S.ticket={pnr:c.pnr,amount:c.amount,seats:c.seats,demo:true};S.view='done';S.busy=false;S.scroll=true;render();
+      return post('/bookings/'+lk.booking_id+'/demo-confirm').then(function(){return api('/bookings/'+lk.booking_id+'/status')}).then(function(tk){
+        tk.demo=true;S.ticket=tk;S.view='done';S.busy=false;S.scroll=true;render();
       });
     }
     return api('/bookings/'+lk.booking_id+'/pay-info').then(function(p){
@@ -267,9 +347,10 @@ function book(){
   }).catch(function(e){
     S.busy=false;
     if(e.status===409){
-      S.formErr=L('આ સીટ હમણાં જ બુક થઈ ગઈ કે સમય પૂરો થયો. ફરી સીટ પસંદ કરો.','Those seats were just taken or the hold expired. Please choose seats again.');S.picked=[];
+      S.formErr=L('આ સીટ હમણાં જ બુક થઈ ગઈ, અથવા આ બસનું બુકિંગ બંધ થયું. ફરી પસંદ કરો.','Those seats were just taken, or this bus stopped taking bookings. Please choose again.');S.picked=[];
       loadSeats(S.trip.trip_id).then(render).catch(render);
-    }else{S.formErr=netErr(e)}
+    }else if(e.status===429){S.formErr=L('આ મોબાઇલ નંબર પર ઘણી સીટ રોકેલી છે. થોડી મિનિટ પછી ફરી પ્રયાસ કરો.','Too many seat holds on this mobile number. Try again in a few minutes.')}
+    else{S.formErr=netErr(e)}
     render();
   });
 }
@@ -295,7 +376,14 @@ function renderSugs(k){
 app.addEventListener('click',function(e){
   var t=e.target.closest('[data-act]');if(!t||t.disabled)return;
   var a=t.dataset.act;
-  if(a==='lang'){S.lang=t.dataset.v;render();return}
+  if(a==='lang'){S.lang=t.dataset.v;lsPut('hb_lang',S.lang);render();return}
+  if(a==='mine'){token++;resetPick();S.view='mine';S.mineErr='';S.scroll=true;loadMine();return}
+  if(a==='lookup'){lookup();return}
+  if(a==='resume'){resume(t.dataset.id);return}
+  if(a==='waitfor'){resetPick();S.bookingId=t.dataset.id;S.view='wait';S.pollN=0;S.scroll=true;render();checkStatus();return}
+  if(a==='forget'){forgetBooking(t.dataset.id);S.mine=S.mine.filter(function(x){return x.id!==t.dataset.id});render();return}
+  if(a==='share'){shareTicket(t.dataset.id);return}
+  if(a==='print'){window.print();return}
   if(a==='mode'){S.mode=t.dataset.v;S.view='results';resetPick();S.trips=[];S.err='';S.loading=false;if(S.mode==='city')search();else render();return}
   if(a==='vpick'){var k=t.dataset.k,p=S.vs[k].filter(function(x){return x.id===+t.dataset.id})[0];if(p){if(k==='f')S.vf=p;else S.vt=p;S.vs[k]=[]}render();return}
   if(a==='swap'){S.dir=S.dir==='out'?'back':'out';search();return}
@@ -329,6 +417,8 @@ app.addEventListener('input',function(e){
   if(k==='name')S.name=e.target.value;
   else if(k==='phone'){var v=e.target.value.replace(/\D/g,'').slice(0,10);if(v!==e.target.value)e.target.value=v;S.phone=v}
   else if(k==='utr'){var u=e.target.value.replace(/\D/g,'').slice(0,12);if(u!==e.target.value)e.target.value=u;S.utr=u}
+  else if(k==='lpnr')S.lk.pnr=e.target.value;
+  else if(k==='lphone'){var lp=e.target.value.replace(/\D/g,'').slice(0,10);if(lp!==e.target.value)e.target.value=lp;S.lk.phone=lp}
 });
 
 render();
@@ -336,5 +426,11 @@ api('/cities').then(function(c){
   S.cities=c;
   if(!c.some(function(x){return x.slug===S.city&&x.slug!=='surat'})){var f=c.filter(function(x){return x.slug!=='surat'})[0];if(f)S.city=f.slug}
   search();
+  // A booking from the last 3 hours that is still waiting for payment or verification: open My tickets.
+  if(saved().some(function(x){return Date.now()-x.at<3*3600*1000})){
+    loadMine().then(function(l){
+      if(S.view==='results'&&l.some(function(tk){return tk.status==='pending'||tk.status==='payment_submitted'})){token++;S.view='mine';render()}
+    });
+  }
 }).catch(function(e){S.loading=false;S.err=netErr(e);render()});
 })();

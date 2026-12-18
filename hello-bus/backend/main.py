@@ -7,6 +7,7 @@ import hashlib
 from contextlib import asynccontextmanager
 import os
 import secrets
+import uuid
 from datetime import date, datetime, timedelta, timezone
 
 import psycopg
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://localhost/hellobus")
 DEMO_MODE = os.environ.get("DEMO_MODE", "") == "1"   # lets the site confirm bookings without a payment
 LOCK_MINUTES = 8
+MAX_PENDING_HOLDS = 3   # seat holds one phone number can have open at once (no OTP yet, so this is a soft limit)
 
 def _expiry_loop():
     """Every minute, free seats whose hold ran out and close payments nobody verified."""
@@ -38,9 +40,12 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Hello Bus API", lifespan=lifespan)
-# CORS_ORIGINS is a comma-separated list, e.g. https://hellobus.in. Use a real list in production.
-app.add_middleware(CORSMiddleware, allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
-                   allow_methods=["*"], allow_headers=["*"])
+# CORS_ORIGINS is a comma-separated list, e.g. https://hellobus.in. Defaults to the local sites only;
+# set it to the real site address in production.
+CORS_ORIGINS = [o.strip() for o in os.environ.get(
+    "CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080,http://localhost:5500,http://127.0.0.1:5500").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS,
+                   allow_methods=["GET", "POST", "PUT", "PATCH"], allow_headers=["Content-Type", "X-Api-Key"])
 
 
 def db():
@@ -73,6 +78,54 @@ def require_operator_key(x_api_key: str = Header(default=""), op: int | None = N
 
 def require_admin_key(x_api_key: str = Header(default="")):
     _check_key("ADMIN_API_KEY", x_api_key)
+
+
+def booking_uuid(value: str | uuid.UUID) -> str:
+    """A booking or payment id as text; anything that is not a UUID is simply 'not found'."""
+    try:
+        # psycopg returns UUID objects for UUID columns; HTTP path params arrive as strings.
+        return str(value if isinstance(value, uuid.UUID) else uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(404, "booking not found")
+
+
+def trip_is_open(conn, trip_id: int, from_place_id: int | None = None) -> bool:
+    """True while the trip still runs, its operator is active, and the bus has not yet left the
+    passenger's boarding point (the first stop, or from_place_id for a village booking)."""
+    row = conn.execute(
+        """SELECT t.status = 'scheduled' AND o.active
+                  AND t.departs_at + make_interval(mins => coalesce(fs.offset_min, 0)) > now() AS open
+           FROM trips t JOIN buses b ON b.id = t.bus_id JOIN operators o ON o.id = b.operator_id
+           LEFT JOIN trip_stops fs ON fs.trip_id = t.id AND fs.place_id = %s
+           WHERE t.id = %s""", (from_place_id, trip_id)).fetchone()
+    return bool(row and row["open"])
+
+
+# Everything a ticket shows. For a village-to-village booking the times and places are the stops'.
+TICKET_SQL = """
+  SELECT b.id, b.status, b.pnr, b.amount, b.seat_nos, b.passenger_name, b.created_at,
+         b.refund_amount, b.refund_status,
+         coalesce(t.departs_at + make_interval(mins => fs.offset_min), t.departs_at) AS departs_at,
+         coalesce(t.departs_at + make_interval(mins => ts.offset_min), t.arrives_at) AS arrives_at,
+         bus.bus_type, o.name_gu AS operator_gu, o.name_en AS operator_en,
+         coalesce(fp.name_gu, cf.name_gu) AS from_gu, coalesce(fp.name_en, cf.name_en) AS from_en,
+         coalesce(tp.name_gu, ct.name_gu) AS to_gu, coalesce(tp.name_en, ct.name_en) AS to_en,
+         coalesce(bp.name_gu, fp.name_gu) AS board_gu, coalesce(bp.name_en, fp.name_en) AS board_en,
+         coalesce(dp.name_gu, tp.name_gu) AS drop_gu, coalesce(dp.name_en, tp.name_en) AS drop_en
+  FROM bookings b
+  JOIN trips t ON t.id = b.trip_id
+  JOIN routes r ON r.id = t.route_id
+  JOIN cities cf ON cf.id = r.from_city_id
+  JOIN cities ct ON ct.id = r.to_city_id
+  JOIN buses bus ON bus.id = t.bus_id
+  JOIN operators o ON o.id = bus.operator_id
+  LEFT JOIN places fp ON fp.id = b.from_place_id
+  LEFT JOIN places tp ON tp.id = b.to_place_id
+  LEFT JOIN trip_stops fs ON fs.trip_id = b.trip_id AND fs.place_id = b.from_place_id
+  LEFT JOIN trip_stops ts ON ts.trip_id = b.trip_id AND ts.place_id = b.to_place_id
+  LEFT JOIN boarding_points bp ON bp.id = b.board_point_id
+  LEFT JOIN boarding_points dp ON dp.id = b.drop_point_id
+"""
 
 
 # ---------- search ----------
@@ -148,11 +201,28 @@ class LockRequest(BaseModel):
 def lock_seats(req: LockRequest):
     """Atomically lock seats. If any seat is taken, nothing is locked (409)."""
     until = datetime.now(timezone.utc) + timedelta(minutes=LOCK_MINUTES)
+    if (req.from_place_id is None) != (req.to_place_id is None):
+        raise HTTPException(422, "give both from_place_id and to_place_id")
     with db() as conn:
         with conn.transaction():
+            trip = conn.execute("SELECT route_id FROM trips WHERE id = %s", (req.trip_id,)).fetchone()
+            if not trip:
+                raise HTTPException(404, "trip not found")
+            if not trip_is_open(conn, req.trip_id, req.from_place_id):
+                raise HTTPException(409, "this bus is not taking bookings")
+            open_holds = conn.execute(
+                "SELECT count(*) AS n FROM bookings WHERE passenger_phone = %s AND status = 'pending' "
+                "AND created_at > now() - make_interval(mins => %s)", (req.passenger_phone, LOCK_MINUTES)).fetchone()["n"]
+            if open_holds >= MAX_PENDING_HOLDS:
+                raise HTTPException(429, "too many seat holds for this phone number")
+            for pid, end, kinds in ((req.board_point_id, "from_city_id", "('board','both')"),
+                                    (req.drop_point_id, "to_city_id", "('drop','both')")):
+                if pid is not None and not conn.execute(
+                        f"""SELECT 1 FROM boarding_points p JOIN routes r ON r.{end} = p.city_id
+                            WHERE p.id = %s AND r.id = %s AND p.kind IN {kinds}""",
+                        (pid, trip["route_id"])).fetchone():
+                    raise HTTPException(422, "boarding or dropping point is not on this route")
             seg_fare = None
-            if (req.from_place_id is None) != (req.to_place_id is None):
-                raise HTTPException(422, "give both from_place_id and to_place_id")
             if req.from_place_id is not None:
                 # The seat stays held for the whole trip; only the price follows the stops.
                 seg = conn.execute(
@@ -195,12 +265,15 @@ def demo_confirm(booking_id: str):
     Real bookings use the UPI flow in payments_api.py."""
     if not DEMO_MODE:
         raise HTTPException(404, "not found")
+    booking_id = booking_uuid(booking_id)
     with db() as conn:
         with conn.transaction():
-            b = conn.execute("SELECT status, amount, seat_nos FROM bookings WHERE id = %s FOR UPDATE",
-                             (booking_id,)).fetchone()
+            b = conn.execute("SELECT status, amount, seat_nos, trip_id, from_place_id FROM bookings "
+                             "WHERE id = %s FOR UPDATE", (booking_id,)).fetchone()
             if not b or b["status"] != "pending":
                 raise HTTPException(409, "booking is not waiting for payment")
+            if not trip_is_open(conn, b["trip_id"], b["from_place_id"]):
+                raise HTTPException(409, "this bus is not taking bookings")
             held = conn.execute(
                 "SELECT count(*) AS n FROM trip_seats WHERE booking_id = %s AND status = 'locked' AND locked_until > now()",
                 (booking_id,)).fetchone()["n"]
@@ -228,6 +301,7 @@ def cancel(booking_id: str, x_api_key: str = Header(default="")):
     operator_id = None if is_admin else operator_id_for_key(x_api_key)
     if not is_admin and operator_id is None:
         raise HTTPException(401, "invalid api key")
+    booking_id = booking_uuid(booking_id)
     with db() as conn:
         with conn.transaction():
             row = conn.execute(
@@ -250,24 +324,31 @@ def cancel(booking_id: str, x_api_key: str = Header(default="")):
                 (max(hours, 0),),
             ).fetchone()
             refund = row["amount"] * pol["refund_pct"] // 100
-            conn.execute("UPDATE bookings SET status = 'cancelled' WHERE id = %s", (booking_id,))
-            conn.execute("UPDATE trip_seats SET status = 'available', booking_id = NULL WHERE booking_id = %s",
-                         (booking_id,))
-    # TODO: call the gateway refund API for `refund`.
+            # The refund is paid by hand; 'due' puts it on the admin's refund list until it is marked paid.
+            conn.execute("UPDATE bookings SET status = 'cancelled', cancelled_at = now(), refund_amount = %s, "
+                         "refund_status = %s WHERE id = %s",
+                         (refund, "due" if refund > 0 else None, booking_id))
+            conn.execute("UPDATE trip_seats SET status = 'available', locked_until = NULL, booking_id = NULL "
+                         "WHERE booking_id = %s", (booking_id,))
     return {"status": "cancelled", "refund_amount": refund}
 
 
 # ---------- housekeeping (run every minute from cron or a worker) ----------
 
 def release_expired_locks() -> int:
-    """Run every minute. Frees seats whose hold ran out and closes the bookings and
-    UPI payments that were waiting on them."""
+    """Run every minute. Frees seats whose hold ran out and closes the bookings waiting on them."""
     with db() as conn:
         with conn.transaction():
-            conn.execute("UPDATE bookings SET status = 'expired' WHERE status IN ('pending','payment_submitted') AND id IN "
-                         "(SELECT booking_id FROM trip_seats WHERE status = 'locked' AND locked_until < now())")
-            conn.execute("UPDATE payments SET status = 'rejected', decided_at = now() "
-                         "WHERE status = 'submitted' AND booking_id IN (SELECT id FROM bookings WHERE status = 'expired')")
+            # Several API processes each run this loop; only one needs to do the work each minute.
+            if not conn.execute("SELECT pg_try_advisory_xact_lock(724001) AS ok").fetchone()["ok"]:
+                return 0
+            # A booking waiting for payment whose seats are no longer held by it is closed. A UPI
+            # payment already submitted for it stays on the admin's list: the money may have arrived,
+            # and the admin either confirms it (if the seats are still free) or refunds it.
+            conn.execute("""UPDATE bookings b SET status = 'expired'
+                            WHERE b.status IN ('pending','payment_submitted')
+                              AND NOT EXISTS (SELECT 1 FROM trip_seats s WHERE s.booking_id = b.id
+                                              AND s.status = 'locked' AND s.locked_until > now())""")
             cur = conn.execute("UPDATE trip_seats SET status = 'available', locked_until = NULL, booking_id = NULL "
                                "WHERE status = 'locked' AND locked_until < now()")
             return cur.rowcount

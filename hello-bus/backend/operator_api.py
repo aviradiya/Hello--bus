@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from main import db, require_operator_key
+from money import balances
 
 IST = ZoneInfo("Asia/Kolkata")
 router = APIRouter(prefix="/operator", dependencies=[Depends(require_operator_key)])
@@ -18,8 +19,9 @@ LAYOUT_ROWS = {"sleeper": (9, ["A", "B", "C"]), "seater": (10, ["A", "B", "C", "
 
 @router.get("/{op}/me")
 def me(op: int):
+    """Profile and money: sales, commission, payouts received and still due (same figures as the admin's)."""
     with db() as conn:
-        row = conn.execute("SELECT id, name_gu, name_en, commission_pct FROM operators WHERE id = %s", (op,)).fetchone()
+        row = balances(conn, op)
     if not row:
         raise HTTPException(404, "operator not found")
     return row
@@ -140,17 +142,24 @@ class StatusIn(BaseModel):
 def set_status(op: int, trip_id: int, s: StatusIn):
     with db() as conn:
         with conn.transaction():
-            if s.status == "cancelled":
-                n = conn.execute("SELECT count(*) AS n FROM bookings WHERE trip_id = %s AND status = 'confirmed'",
-                                 (trip_id,)).fetchone()["n"]
-                if n:
-                    raise HTTPException(409, "cancel the confirmed bookings (with refunds) before stopping this trip")
             ok = conn.execute(
-                """UPDATE trips SET status = %s WHERE id = %s
-                   AND bus_id IN (SELECT id FROM buses WHERE operator_id = %s) RETURNING id""",
-                (s.status, trip_id, op)).fetchone()
+                """SELECT t.id FROM trips t JOIN buses b ON b.id = t.bus_id
+                   WHERE t.id = %s AND b.operator_id = %s FOR UPDATE OF t""", (trip_id, op)).fetchone()
             if not ok:
                 raise HTTPException(404, "trip not found")
+            if s.status == "cancelled":
+                st = {r["status"] for r in conn.execute(
+                    "SELECT DISTINCT status FROM bookings WHERE trip_id = %s AND status IN ('confirmed','payment_submitted')",
+                    (trip_id,)).fetchall()}
+                if "confirmed" in st:
+                    raise HTTPException(409, "cancel the confirmed bookings (with refunds) before stopping this trip")
+                if st:
+                    raise HTTPException(409, "a payment for this trip is waiting for verification")
+                # People still on the payment page lose their hold; nobody has paid yet.
+                conn.execute("UPDATE bookings SET status = 'expired' WHERE trip_id = %s AND status = 'pending'", (trip_id,))
+                conn.execute("UPDATE trip_seats SET status = 'available', locked_until = NULL, booking_id = NULL "
+                             "WHERE trip_id = %s AND status = 'locked'", (trip_id,))
+            conn.execute("UPDATE trips SET status = %s WHERE id = %s", (s.status, trip_id))
     return {"ok": True}
 
 
@@ -159,7 +168,7 @@ def list_bookings(op: int):
     with db() as conn:
         return conn.execute(
             """SELECT bk.id, bk.pnr, bk.passenger_name, bk.passenger_phone, bk.status, bk.amount, bk.seat_nos,
-                      bk.trip_id, t.departs_at, cf.slug AS from_slug, ct.slug AS to_slug
+                      bk.refund_amount, bk.refund_status, bk.trip_id, t.departs_at, cf.slug AS from_slug, ct.slug AS to_slug
                FROM bookings bk
                JOIN trips t ON t.id = bk.trip_id
                JOIN routes r ON r.id = t.route_id

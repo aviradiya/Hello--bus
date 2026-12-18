@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "hello-bus/backend/**"
+      - "hello-bus/web/**"
       - "hello-bus/docker-compose*.yml"
       - "hello-bus/.env.example"
       - "hello-bus/README.md"
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - "hello-bus/backend/**"
+      - "hello-bus/web/**"
       - ".github/workflows/hello-bus-tests.yml"
   workflow_dispatch:
 
@@ -43,19 +45,23 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install backend dependencies
-        run: python -m pip install -r hello-bus/backend/requirements.txt
+        run: python -m pip install -r hello-bus/backend/requirements.txt httpx
       - name: Initialize throwaway test database
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/schema.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/places.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f hello-bus/backend/seed.sql
+          for f in hello-bus/backend/migrations/*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"; done
       - name: Run backend flow checks
         working-directory: hello-bus/backend
         run: python tests/test_flow.py
+      - name: Run backend HTTP checks
+        working-directory: hello-bus/backend
+        run: python tests/test_http.py
       - name: Compile Python files
         run: python -m compileall -q hello-bus/backend
-      - name: Check customer website JavaScript syntax
-        run: node --check hello-bus/web/app.js && node --check hello-bus/web/config.js
+      - name: Check website JavaScript syntax
+        run: for f in hello-bus/web/*.js; do node --check "$f"; done
       - name: Validate Docker Compose configuration
         working-directory: hello-bus
         run: |
