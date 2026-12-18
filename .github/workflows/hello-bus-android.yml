@@ -32,7 +32,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      # GitHub's Ubuntu runners come with the Android SDK (ANDROID_HOME) and its licenses accepted;
+      # the Gradle plugin downloads a missing SDK platform by itself.
+      - name: Check Android SDK
+        run: test -d "$ANDROID_HOME" && echo "ANDROID_HOME=$ANDROID_HOME"
       - name: Build test APK
         env:
           SITE_URL: ${{ inputs.site_url || vars.HELLOBUS_SITE_URL }}
