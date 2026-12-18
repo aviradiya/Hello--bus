@@ -1,7 +1,8 @@
 """Hello Bus API (FastAPI + PostgreSQL via psycopg 3).
 
 Run:  uvicorn main:app --reload
-Env:  DATABASE_URL, ADMIN_API_KEY, UPI_VPA, UPI_PAYEE_NAME (DEMO_MODE=1 only for testing)
+Env:  DATABASE_URL, ADMIN_API_KEY, UPI_VPA, UPI_PAYEE_NAME, CORS_ORIGINS, REQUIRE_OTP,
+      SMS_PROVIDER (notify.py), PHONEPE_* and SITE_URL (phonepe.py); DEMO_MODE=1 only for testing
 """
 import hashlib
 from contextlib import asynccontextmanager
@@ -19,6 +20,8 @@ from pydantic import BaseModel, Field
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://localhost/hellobus")
 DEMO_MODE = os.environ.get("DEMO_MODE", "") == "1"   # lets the site confirm bookings without a payment
 LOCK_MINUTES = 8
+# 1 = a customer must verify their mobile number by OTP before holding seats (turn on once SMS works).
+REQUIRE_OTP = os.environ.get("REQUIRE_OTP", "") == "1"
 MAX_PENDING_HOLDS = 3   # seat holds one phone number can have open at once (no OTP yet, so this is a soft limit)
 
 def _expiry_loop():
@@ -29,6 +32,11 @@ def _expiry_loop():
             release_expired_locks()
         except Exception as e:  # keep the job alive; the next minute retries
             print("expiry job failed:", e)
+        try:
+            import gateway
+            gateway.sweep()
+        except Exception as e:
+            print("gateway sweep failed:", e)
         time.sleep(60)
 
 
@@ -36,6 +44,10 @@ def _expiry_loop():
 async def lifespan(_app):
     import threading
     threading.Thread(target=_expiry_loop, daemon=True).start()
+    import notify
+    if REQUIRE_OTP and not notify.is_real() and not DEMO_MODE:
+        print("WARNING: REQUIRE_OTP=1 but SMS_PROVIDER is 'console': OTP codes only appear in this log, "
+              "customers will not receive them. Set up an SMS provider or turn REQUIRE_OTP off.", flush=True)
     yield
 
 
@@ -45,17 +57,16 @@ app = FastAPI(title="Hello Bus API", lifespan=lifespan)
 CORS_ORIGINS = [o.strip() for o in os.environ.get(
     "CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080,http://localhost:5500,http://127.0.0.1:5500").split(",") if o.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS,
-                   allow_methods=["GET", "POST", "PUT", "PATCH"], allow_headers=["Content-Type", "X-Api-Key"])
+                   allow_methods=["GET", "POST", "PUT", "PATCH"], allow_headers=["Content-Type", "X-Api-Key", "X-Customer-Token"])
 
 
 def db():
     return psycopg.connect(DATABASE_URL, row_factory=dict_row)
 
 
-def _check_key(env_name: str, given: str):
-    expected = os.environ.get(env_name, "")
-    if not expected or not secrets.compare_digest(given, expected):
-        raise HTTPException(401, "invalid api key")
+# Admin accounts, customer sessions and the audit log (auth.py uses db() above).
+from auth import (admin_actor, audit, customer_phone, require_admin_key,  # noqa: E402,F401
+                  require_customer, require_owner)
 
 
 def operator_id_for_key(given: str):
@@ -74,10 +85,6 @@ def require_operator_key(x_api_key: str = Header(default=""), op: int | None = N
     if oid is None or (op is not None and op != oid):
         raise HTTPException(401, "invalid api key")
     return oid
-
-
-def require_admin_key(x_api_key: str = Header(default="")):
-    _check_key("ADMIN_API_KEY", x_api_key)
 
 
 def booking_uuid(value: str | uuid.UUID) -> str:
@@ -126,6 +133,17 @@ TICKET_SQL = """
   LEFT JOIN boarding_points bp ON bp.id = b.board_point_id
   LEFT JOIN boarding_points dp ON dp.id = b.drop_point_id
 """
+
+
+# ---------- what the site should offer ----------
+
+@app.get("/config")
+def site_config():
+    import notify
+    import phonepe
+    return {"otp_required": REQUIRE_OTP, "otp_available": True, "sms_real": notify.is_real(),
+            "gateway": "phonepe" if phonepe.enabled() else None,
+            "manual_upi": bool(os.environ.get("UPI_VPA")), "demo": DEMO_MODE}
 
 
 # ---------- search ----------
@@ -198,8 +216,10 @@ class LockRequest(BaseModel):
 
 
 @app.post("/bookings/lock")
-def lock_seats(req: LockRequest):
+def lock_seats(req: LockRequest, x_customer_token: str = Header(default="")):
     """Atomically lock seats. If any seat is taken, nothing is locked (409)."""
+    if REQUIRE_OTP and customer_phone(x_customer_token) != req.passenger_phone:
+        raise HTTPException(401, "please verify your mobile number")
     until = datetime.now(timezone.utc) + timedelta(minutes=LOCK_MINUTES)
     if (req.from_place_id is None) != (req.to_place_id is None):
         raise HTTPException(422, "give both from_place_id and to_place_id")
@@ -284,53 +304,79 @@ def demo_confirm(booking_id: str):
             row = conn.execute(
                 "UPDATE bookings SET status = 'confirmed', pnr = 'HB' || nextval('pnr_seq') WHERE id = %s RETURNING pnr",
                 (booking_id,)).fetchone()
+    send_ticket(booking_id)
     return {"pnr": row["pnr"], "amount": b["amount"], "seats": b["seat_nos"]}
+
+
+def send_ticket(booking_id):
+    """SMS/WhatsApp the confirmed ticket to the passenger (see notify.py)."""
+    import notify
+    with db() as conn:
+        t = conn.execute(TICKET_SQL.replace("SELECT b.id,", "SELECT b.id, b.passenger_phone,", 1) + " WHERE b.id = %s",
+                         (str(booking_id),)).fetchone()
+    if t and t["pnr"]:
+        notify.send_ticket(t)
 
 
 # ---------- cancellation ----------
 
-@app.post("/bookings/{booking_id}/cancel")
-def cancel(booking_id: str, x_api_key: str = Header(default="")):
-    """Cancel only when called by the owning operator or an authenticated admin.
+def refund_for(conn, amount: int, departs_at) -> tuple[int, int]:
+    """(refund %, refund rupees) if the booking were cancelled now."""
+    hours = (departs_at - datetime.now(timezone.utc)).total_seconds() / 3600
+    pct = conn.execute("SELECT refund_pct FROM cancellation_policies WHERE hours_before <= %s "
+                       "ORDER BY hours_before DESC LIMIT 1", (max(hours, 0),)).fetchone()["refund_pct"]
+    return pct, amount * pct // 100
 
-    Customer self-service cancellation is intentionally not exposed until customer
-    authentication/OTP ownership checks are implemented.
-    """
-    admin_key = os.environ.get("ADMIN_API_KEY", "")
-    is_admin = bool(admin_key) and secrets.compare_digest(x_api_key, admin_key)
-    operator_id = None if is_admin else operator_id_for_key(x_api_key)
-    if not is_admin and operator_id is None:
-        raise HTTPException(401, "invalid api key")
+
+def cancel_booking(booking_id: str, actor: dict, *, operator_id: int | None = None, phone: str | None = None):
+    """Cancel a confirmed booking. operator_id / phone, when given, must own it. Records the refund due,
+    tells the passenger, and for a PhonePe payment asks PhonePe to send the refund."""
     booking_id = booking_uuid(booking_id)
     with db() as conn:
         with conn.transaction():
             row = conn.execute(
-                """SELECT b.status, b.amount, t.departs_at, bus.operator_id
+                """SELECT b.status, b.amount, b.pnr, b.passenger_phone, t.departs_at, bus.operator_id
                    FROM bookings b
                    JOIN trips t ON t.id = b.trip_id
                    JOIN buses bus ON bus.id = t.bus_id
                    WHERE b.id = %s FOR UPDATE OF b""",
                 (booking_id,),
             ).fetchone()
-            if not row:
+            if not row or (phone is not None and row["passenger_phone"] != phone):
                 raise HTTPException(404, "booking not found")
-            if not is_admin and row["operator_id"] != operator_id:
+            if operator_id is not None and row["operator_id"] != operator_id:
                 raise HTTPException(403, "booking belongs to another operator")
             if row["status"] != "confirmed":
                 raise HTTPException(409, "only confirmed bookings can be cancelled")
-            hours = (row["departs_at"] - datetime.now(timezone.utc)).total_seconds() / 3600
-            pol = conn.execute(
-                "SELECT refund_pct FROM cancellation_policies WHERE hours_before <= %s ORDER BY hours_before DESC LIMIT 1",
-                (max(hours, 0),),
-            ).fetchone()
-            refund = row["amount"] * pol["refund_pct"] // 100
-            # The refund is paid by hand; 'due' puts it on the admin's refund list until it is marked paid.
+            if phone is not None and row["departs_at"] <= datetime.now(timezone.utc):
+                raise HTTPException(409, "the bus has already left")
+            pct, refund = refund_for(conn, row["amount"], row["departs_at"])
+            # 'due' puts the refund on the admin's list until it is paid (gateway.py pays PhonePe ones itself).
             conn.execute("UPDATE bookings SET status = 'cancelled', cancelled_at = now(), refund_amount = %s, "
                          "refund_status = %s WHERE id = %s",
                          (refund, "due" if refund > 0 else None, booking_id))
             conn.execute("UPDATE trip_seats SET status = 'available', locked_until = NULL, booking_id = NULL "
                          "WHERE booking_id = %s", (booking_id,))
-    return {"status": "cancelled", "refund_amount": refund}
+            audit(conn, actor, "booking.cancel", row["pnr"], refund=refund, refund_pct=pct, amount=row["amount"])
+    import gateway
+    import notify
+    refund_status = gateway.refund_if_paid_online(booking_id, refund) if refund > 0 else None
+    notify.send_cancelled(row["passenger_phone"], row["pnr"], refund)
+    return {"status": "cancelled", "refund_amount": refund, "refund_pct": pct,
+            "refund_status": refund_status or ("due" if refund > 0 else None)}
+
+
+@app.post("/bookings/{booking_id}/cancel")
+def cancel(booking_id: str, x_api_key: str = Header(default="")):
+    """Cancel when called by the owning operator or a logged-in admin (customers use /me/bookings/{id}/cancel)."""
+    actor = admin_actor(x_api_key)
+    if actor is not None:
+        return cancel_booking(booking_id, actor)
+    operator_id = operator_id_for_key(x_api_key)
+    if operator_id is None:
+        raise HTTPException(401, "invalid api key")
+    return cancel_booking(booking_id, {"type": "operator", "id": operator_id, "name": f"operator {operator_id}"},
+                          operator_id=operator_id)
 
 
 # ---------- housekeeping (run every minute from cron or a worker) ----------
@@ -358,10 +404,15 @@ def release_expired_locks() -> int:
 from operator_api import router as operator_router  # noqa: E402
 from places_api import router as places_router  # noqa: E402
 from payments_api import router as payments_router, admin_router as payments_admin_router  # noqa: E402
-from admin_api import router as admin_router  # noqa: E402
+from admin_api import router as admin_router, login_router as admin_login_router  # noqa: E402
+from otp_api import router as otp_router  # noqa: E402
+from gateway import router as gateway_router  # noqa: E402
 
 app.include_router(operator_router)
 app.include_router(places_router)
 app.include_router(payments_router)
 app.include_router(payments_admin_router)
 app.include_router(admin_router)
+app.include_router(admin_login_router)
+app.include_router(otp_router)
+app.include_router(gateway_router)

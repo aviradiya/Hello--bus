@@ -8,7 +8,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from main import db, require_admin_key, require_operator_key
+from main import audit, db, require_admin_key, require_operator_key
 
 router = APIRouter()
 
@@ -77,12 +77,17 @@ class StopProposal(BaseModel):
 def propose_place(p: StopProposal, operator_id: int = Depends(require_operator_key)):
     """An operator proposes a village or stop that is not listed. Admin approves it."""
     with db() as conn:
+        if not conn.execute("SELECT 1 FROM talukas WHERE id = %s", (p.taluka_id,)).fetchone():
+            raise HTTPException(422, "unknown taluka")
         row = conn.execute(
             """INSERT INTO places (taluka_id, kind, name_gu, name_en, status, added_by_operator)
                VALUES (%s,'village',%s,%s,'pending',%s)
                ON CONFLICT (taluka_id, name_en) DO NOTHING RETURNING id""",
-            (p.taluka_id, p.name_gu, p.name_en, operator_id),
+            (p.taluka_id, p.name_gu.strip(), p.name_en.strip(), operator_id),
         ).fetchone()
+        if row:
+            audit(conn, {"type": "operator", "id": operator_id, "name": f"operator {operator_id}"},
+                  "place.propose", row["id"], name=p.name_en)
     if not row:
         raise HTTPException(409, "this place already exists in that taluka")
     return {"place_id": row["id"], "status": "pending"}
@@ -98,14 +103,25 @@ def pending_places():
                                WHERE p.status = 'pending' ORDER BY p.id""").fetchall()
 
 
-@router.post("/admin/places/{place_id}/{decision}", dependencies=[Depends(require_admin_key)])
-def decide_place(place_id: int, decision: str):
+@router.get("/talukas")
+def talukas():
+    """Every taluka with its district, for the operator's 'propose a new stop' form."""
+    with db() as conn:
+        return conn.execute("""SELECT t.id, t.name_gu, t.name_en, d.name_gu AS district_gu, d.name_en AS district_en
+                               FROM talukas t JOIN districts d ON d.id = t.district_id
+                               ORDER BY d.name_en, t.name_en""").fetchall()
+
+
+@router.post("/admin/places/{place_id}/{decision}")
+def decide_place(place_id: int, decision: str, actor: dict = Depends(require_admin_key)):
     if decision not in ("approve", "reject"):
         raise HTTPException(400, "decision must be approve or reject")
     status = "approved" if decision == "approve" else "rejected"
     with db() as conn:
-        row = conn.execute("UPDATE places SET status = %s WHERE id = %s AND status = 'pending' RETURNING id",
+        row = conn.execute("UPDATE places SET status = %s WHERE id = %s AND status = 'pending' RETURNING id, name_en",
                            (status, place_id)).fetchone()
+        if row:
+            audit(conn, actor, "place." + decision, place_id, name=row["name_en"])
     if not row:
         raise HTTPException(404, "no pending place with that id")
     return {"place_id": place_id, "status": status}

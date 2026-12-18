@@ -8,11 +8,15 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from main import db, require_operator_key
+from main import audit, db, require_operator_key
 from money import balances
 
 IST = ZoneInfo("Asia/Kolkata")
 router = APIRouter(prefix="/operator", dependencies=[Depends(require_operator_key)])
+
+def actor(op: int) -> dict:
+    return {"type": "operator", "id": op, "name": f"operator {op}"}
+
 
 LAYOUT_ROWS = {"sleeper": (9, ["A", "B", "C"]), "seater": (10, ["A", "B", "C", "D"])}
 
@@ -49,6 +53,7 @@ def add_bus(op: int, b: BusIn):
             row = conn.execute(
                 "INSERT INTO buses (operator_id, reg_no, bus_type, layout) VALUES (%s,%s,%s,%s) RETURNING id",
                 (op, b.reg_no.strip().upper(), b.bus_type, layout)).fetchone()
+            audit(conn, actor(op), "bus.add", row["id"], reg_no=b.reg_no.strip().upper())
     except psycopg.errors.UniqueViolation:
         raise HTTPException(409, "this registration number is already added")
     return {"bus_id": row["id"]}
@@ -109,6 +114,20 @@ def create_trip(op: int, t: TripIn):
                     """INSERT INTO trip_seats (trip_id, seat_no, price)
                        SELECT %s, r || c, %s FROM generate_series(1, %s) r, unnest(%s::text[]) c""",
                     (trip["id"], t.fare, rows, cols))
+                # Start and end city as the first stops, so the trip is found by village search too.
+                # The operator adds the villages in between from the stops screen.
+                ends = conn.execute("""SELECT pf.id AS f, pt.id AS t FROM routes r
+                                       JOIN places pf ON pf.city_id = r.from_city_id
+                                       JOIN places pt ON pt.city_id = r.to_city_id WHERE r.id = %s""",
+                                    (route["id"],)).fetchone()
+                if ends:
+                    conn.execute("INSERT INTO trip_stops (trip_id, place_id, stop_order, offset_min) "
+                                 "VALUES (%s,%s,1,0), (%s,%s,2,%s)",
+                                 (trip["id"], ends["f"], trip["id"], ends["t"], route["duration_min"]))
+                    conn.execute("INSERT INTO stop_fares (trip_id, from_place_id, to_place_id, fare) VALUES (%s,%s,%s,%s)",
+                                 (trip["id"], ends["f"], ends["t"], t.fare))
+                audit(conn, actor(op), "trip.create", trip["id"], route=f"{from_slug}-{to_slug}",
+                      departs=dep.isoformat(), fare=t.fare)
     except psycopg.errors.UniqueViolation:
         raise HTTPException(409, "this bus already has a trip at that date and time")
     return {"trip_id": trip["id"]}
@@ -131,6 +150,10 @@ def set_fare(op: int, trip_id: int, f: FareIn):
                 raise HTTPException(404, "trip not found")
             conn.execute("UPDATE trip_seats SET price = %s WHERE trip_id = %s AND status = 'available'",
                          (f.fare, trip_id))
+            # A trip with only its start and end stop: the village-search fare is the same fare.
+            conn.execute("""UPDATE stop_fares SET fare = %(f)s WHERE trip_id = %(t)s
+                            AND (SELECT count(*) FROM trip_stops WHERE trip_id = %(t)s) = 2""", {"f": f.fare, "t": trip_id})
+            audit(conn, actor(op), "trip.fare", trip_id, fare=f.fare)
     return {"ok": True}
 
 
@@ -160,6 +183,7 @@ def set_status(op: int, trip_id: int, s: StatusIn):
                 conn.execute("UPDATE trip_seats SET status = 'available', locked_until = NULL, booking_id = NULL "
                              "WHERE trip_id = %s AND status = 'locked'", (trip_id,))
             conn.execute("UPDATE trips SET status = %s WHERE id = %s", (s.status, trip_id))
+            audit(conn, actor(op), "trip.status", trip_id, status=s.status)
     return {"ok": True}
 
 
@@ -222,4 +246,33 @@ def set_stops(op: int, trip_id: int, body: StopsIn):
                 for z in s[i + 1:]:
                     conn.execute("INSERT INTO stop_fares (trip_id, from_place_id, to_place_id, fare) VALUES (%s,%s,%s,%s)",
                                  (trip_id, a.place_id, z.place_id, z.fare_from_start - a.fare_from_start))
+            audit(conn, actor(op), "trip.stops", trip_id, stops=[x.place_id for x in s])
     return {"trip_id": trip_id, "stops": len(s), "fares": len(s) * (len(s) - 1) // 2}
+
+
+@router.get("/{op}/trips/{trip_id}/stops")
+def get_stops(op: int, trip_id: int):
+    """The trip's stops in order, with each stop's fare from the first stop (what PUT .../stops takes)."""
+    with db() as conn:
+        t = conn.execute("""SELECT t.id, t.departs_at, t.base_fare, cf.slug AS from_slug, ct.slug AS to_slug
+                            FROM trips t JOIN buses b ON b.id = t.bus_id JOIN routes r ON r.id = t.route_id
+                            JOIN cities cf ON cf.id = r.from_city_id JOIN cities ct ON ct.id = r.to_city_id
+                            WHERE t.id = %s AND b.operator_id = %s""", (trip_id, op)).fetchone()
+        if not t:
+            raise HTTPException(404, "trip not found")
+        stops = conn.execute(
+            """SELECT s.place_id, s.stop_order, s.offset_min, s.can_board, s.can_drop,
+                      p.name_gu, p.name_en, tk.name_gu AS taluka_gu,
+                      coalesce((SELECT sf.fare FROM stop_fares sf JOIN trip_stops f ON f.trip_id = sf.trip_id
+                                AND f.place_id = sf.from_place_id AND f.stop_order = 1
+                                WHERE sf.trip_id = s.trip_id AND sf.to_place_id = s.place_id), 0) AS fare_from_start
+               FROM trip_stops s JOIN places p ON p.id = s.place_id JOIN talukas tk ON tk.id = p.taluka_id
+               WHERE s.trip_id = %s ORDER BY s.stop_order""", (trip_id,)).fetchall()
+        booked = conn.execute("SELECT 1 FROM bookings WHERE trip_id = %s AND status IN "
+                              "('pending','payment_submitted','confirmed')", (trip_id,)).fetchone()
+        same = conn.execute(
+            """SELECT t2.id FROM trips t2 JOIN buses b ON b.id = t2.bus_id
+               WHERE b.operator_id = %s AND t2.route_id = (SELECT route_id FROM trips WHERE id = %s)
+                 AND t2.id <> %s AND t2.status = 'scheduled' AND t2.departs_at > now() ORDER BY t2.departs_at""",
+            (op, trip_id, trip_id)).fetchall()
+    return {"trip": t, "stops": stops, "locked": bool(booked), "same_route_trips": [r["id"] for r in same]}

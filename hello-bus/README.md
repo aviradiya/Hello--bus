@@ -1,6 +1,6 @@
 # Hello Bus
 
-Gujarat-only online bus booking (Surat to Amreli, Bhavnagar, Rajkot, Junagadh, Jamnagar, Porbandar, Devbhoomi Dwarka and the villages between). Gujarati first, English toggle. Payments by UPI (GPay, PhonePe or any UPI app), verified by an admin.
+Gujarat-only online bus booking (Surat to Amreli, Bhavnagar, Rajkot, Junagadh, Jamnagar, Porbandar, Devbhoomi Dwarka and the villages between). Gujarati first, English toggle. Payments online through the PhonePe Payment Gateway (UPI, cards, net banking; confirmed automatically) and/or by UPI to your own UPI ID with the UTR checked by an admin.
 
 Gujarati launch guide: [શરૂ-કરવાની-માર્ગદર્શિકા.md](./શરૂ-કરવાની-માર્ગદર્શિકા.md)
 
@@ -29,9 +29,25 @@ uvicorn main:app
 cd ../web && python3 -m http.server 5500
 ```
 
-Environment: `DATABASE_URL`, `ADMIN_API_KEY`, `UPI_VPA`, `UPI_PAYEE_NAME`, `CORS_ORIGINS` (defaults to the local sites only; set it to your site's address); `DEMO_MODE=1` only for testing (skips payment). In `web/config.js` set `HELLOBUS_API` and, optionally, `HELLOBUS_SUPPORT_PHONE`.
+Environment (see `.env.example`):
 
-**Upgrading a database created before refund tracking:** run `backend/migrations/001_refunds.sql` once (safe to repeat), for example `docker compose exec -T db psql -U hellobus -d hellobus < backend/migrations/001_refunds.sql`.
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL`, `CORS_ORIGINS` | database; the site's address (defaults to the local sites only) |
+| `ADMIN_API_KEY` | master key: use it once to create the first owner account, then keep it for emergencies |
+| `UPI_VPA`, `UPI_PAYEE_NAME` | manual UPI payments (admin checks the UTR). Optional if PhonePe is on |
+| `PHONEPE_CLIENT_ID`, `PHONEPE_CLIENT_SECRET`, `PHONEPE_CLIENT_VERSION`, `PHONEPE_ENV` | PhonePe Standard Checkout; `sandbox` or `production`. Empty client ID = off |
+| `PHONEPE_CALLBACK_USERNAME`, `PHONEPE_CALLBACK_PASSWORD` | the webhook username/password you set in the PhonePe dashboard; webhook URL is `https://<your API>/webhooks/phonepe` |
+| `SITE_URL` | customer site address; PhonePe sends the customer back to `SITE_URL/index.html?paid=<booking>` |
+| `SMS_PROVIDER` | `console` (default: messages are only printed in the API log). A real provider is still to be added |
+| `REQUIRE_OTP`, `OTP_SECRET` | `1` = customers verify their mobile by SMS code before holding seats. Turn on only with a real SMS provider |
+| `DEMO_MODE` | `1` only for testing: skips payment, and shows OTP codes on screen |
+
+In `web/config.js` set `HELLOBUS_API` and, optionally, `HELLOBUS_SUPPORT_PHONE`.
+
+**Upgrading an existing database:** run each file in `backend/migrations/` once, in order (each is safe to repeat), for example `docker compose exec -T db psql -U hellobus -d hellobus < backend/migrations/002_accounts_otp_gateway.sql`. A new database gets everything from `schema.sql`.
+
+**First admin account:** `curl -X POST https://<API>/admin/admins -H "X-Api-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" -d '{"username":"owner","name":"Your Name","role":"owner","password":"at-least-10-characters"}'`, then sign in at `admin.html` with that username and password. Add staff from the Team tab.
 
 ## How it works
 
@@ -40,12 +56,16 @@ Environment: `DATABASE_URL`, `ADMIN_API_KEY`, `UPI_VPA`, `UPI_PAYEE_NAME`, `CORS
 - **Tickets on the customer's phone:** the site saves each booking in the browser, so "My tickets" shows its status and ticket after the page is closed. A ticket can also be found by number + mobile (`GET /tickets/{pnr}?phone=`), shared or printed.
 - **Operators:** each has their own key (only a sha256 hash is stored), can act only on their own buses and trips. Admin creates operators, rotates keys, records payouts; due = confirmed sales - commission - payouts.
 - **Villages:** districts > talukas > places with Gujarati/English/alias trigram search. Operators define trip stops with cumulative fares (`PUT /operator/{op}/trips/{id}/stops`); stop-to-stop fares are derived. A booked seat is held for the whole trip (no segment reuse).
+- **Admin accounts and history:** each admin signs in with a username and password (PBKDF2, 240k rounds; 5 wrong tries lock the name for 15 minutes; sessions last 12 hours, only a hash is stored). Owners do everything; staff verify payments, cancel tickets, mark refunds and approve places, but cannot add operators, change keys, record payouts or manage the team. Every action on money, tickets, trips, stops, places and accounts is written to `audit_log` (who, what, when, details), shown to owners in the History tab.
+- **Customer OTP:** `POST /auth/otp/send` and `/auth/otp/verify` (6 digits, 5 minutes, 5 tries, at most 3 codes per 15 minutes, only an HMAC of the code is stored) give a 30-day token. With it "My tickets" lists every ticket on that mobile, and the customer can cancel a ticket themselves. With `REQUIRE_OTP=1` a seat hold needs a token for the passenger's mobile. Tickets and cancellations are also sent by SMS through `notify.py`.
+- **PhonePe:** `POST /bookings/{id}/phonepe/start` creates a Standard Checkout order (seats held 20 minutes) and returns PhonePe's page. The booking is confirmed by the webhook or, when the customer comes back, by `POST /bookings/{id}/phonepe/check`, which asks PhonePe for the order status; both are safe to repeat. A payment that arrives after the seats were lost is refunded automatically. Cancelling a ticket paid through PhonePe sends the refund through PhonePe at once; if that fails it stays on the admin's refund list.
+- **Stops screen:** in the operator panel, "સ્ટોપ" on a trip shows its stops; the operator adds villages by search, sets the time after departure and the fare from the first stop, marks boarding/dropping, reorders, saves, and can copy the stops to the other upcoming trips of the route. A missing village can be proposed for admin approval.
 - **Cancellation refunds:** more than 24h 90%, 12-24h 70%, 4-12h 50%, under 4h 0%. The operator (own trips) or the admin (any ticket, found by number) cancels; the amount is stored as a refund due and listed for the admin, who pays it by hand and marks it paid. The part not refunded counts as a sale, so the operator gets their share of the cancellation fee.
 
 ## Tested, and not tested
 
-`backend/tests/test_flow.py` (100 checks) runs against a real PostgreSQL 16: search, seat race (10 threads, 1 winner), UPI flow, expiry and late verification, cancellation and refunds, per-operator keys, village search, stop-wise pricing, payouts. `backend/tests/test_http.py` (22 checks, needs `httpx`) goes through FastAPI over HTTP: auth headers, validation, CORS. CI runs both. The full flow (book, pay, reopen the page, verify, cancel, refund) was also clicked through in Chromium against the real API. Run the tests with `DATABASE_URL=... ADMIN_API_KEY=a python backend/tests/test_flow.py` on a throwaway database (they write test rows).
+`backend/tests/test_flow.py` (100 checks) runs against a real PostgreSQL 16: search, seat race (10 threads, 1 winner), UPI flow, expiry and late verification, cancellation and refunds, per-operator keys, village search, stop-wise pricing, payouts. `backend/tests/test_http.py` (22 checks, needs `httpx`) goes through FastAPI over HTTP: auth headers, validation, CORS. `backend/tests/test_features.py` (69 checks) covers admin accounts and roles, lockout, the audit log, OTP limits, PhonePe success, duplicate and failed webhooks, gateway down, late payment with automatic refund, customer self-cancel with PhonePe refund, and the stops screen API. CI runs all three. The full flows (UPI: book, pay, reopen, verify, cancel, refund; and OTP login, PhonePe pay and return, self-cancel, operator stops, admin login, team and history) were also clicked through in Chromium against the real API. Run the tests with `DATABASE_URL=... ADMIN_API_KEY=a python backend/tests/test_flow.py` on a throwaway database (they write test rows).
 
-**Not tested:** Docker, real UPI money, real phones.
+**Not tested:** Docker, real UPI money, real phones, and **the real PhonePe service**: PhonePe's own documentation site could not be reached from the build machine, so `phonepe.py` follows PhonePe's official Python SDK (endpoints, fields, OAuth, webhook check) and is tested against a local stand-in built from it. Try it with PhonePe's sandbox keys before going live. No real SMS provider is connected yet.
 
 **Not built:** customer OTP login (so customers cannot cancel by themselves), SMS/WhatsApp tickets, automatic payment confirmation (needs a payment gateway), Play Store packaging, real taluka/village data (sample CSV only), operator UI for trip stops (API only), segment-level seat reuse, separate admin accounts with an audit trail.

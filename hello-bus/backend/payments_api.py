@@ -25,7 +25,7 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from main import TICKET_SQL, booking_uuid as _uid, db, require_admin_key, trip_is_open
+from main import TICKET_SQL, audit, booking_uuid as _uid, db, require_admin_key, send_ticket, trip_is_open
 
 UPI_VPA = os.environ.get("UPI_VPA", "")
 UPI_PAYEE = os.environ.get("UPI_PAYEE_NAME", "Hello Bus")
@@ -45,7 +45,8 @@ def _held_seats(conn, booking_id: str):
 @router.get("/bookings/{booking_id}/pay-info")
 def pay_info(booking_id: str):
     booking_id = _uid(booking_id)
-    if not UPI_VPA:
+    import phonepe
+    if not UPI_VPA and not phonepe.enabled():
         raise HTTPException(503, "payments are not set up yet")
     with db() as conn:
         b = conn.execute("SELECT status, amount, seat_nos, trip_id, from_place_id FROM bookings WHERE id = %s",
@@ -60,10 +61,13 @@ def pay_info(booking_id: str):
         if not trip_is_open(conn, b["trip_id"], b["from_place_id"]):
             raise HTTPException(409, "this bus is not taking bookings")
     ref = "HB" + booking_id.replace("-", "")[:10].upper()
-    params = urlencode({"pa": UPI_VPA, "pn": UPI_PAYEE, "am": f"{b['amount']:.2f}", "cu": "INR",
-                        "tn": "Hello Bus ticket " + ref, "tr": ref}, quote_via=quote)
-    return {"upi_link": "upi://pay?" + params, "upi_id": UPI_VPA, "payee": UPI_PAYEE,
-            "amount": b["amount"], "reference": ref, "hold_until": held["until"]}
+    out = {"amount": b["amount"], "reference": ref, "hold_until": held["until"],
+           "gateway": "phonepe" if phonepe.enabled() else None, "upi_link": None, "upi_id": None, "payee": UPI_PAYEE}
+    if UPI_VPA:
+        params = urlencode({"pa": UPI_VPA, "pn": UPI_PAYEE, "am": f"{b['amount']:.2f}", "cu": "INR",
+                            "tn": "Hello Bus ticket " + ref, "tr": ref}, quote_via=quote)
+        out.update(upi_link="upi://pay?" + params, upi_id=UPI_VPA)
+    return out
 
 
 class UtrIn(BaseModel):
@@ -73,6 +77,8 @@ class UtrIn(BaseModel):
 @router.post("/bookings/{booking_id}/submit-utr")
 def submit_utr(booking_id: str, body: UtrIn):
     booking_id = _uid(booking_id)
+    if not UPI_VPA:
+        raise HTTPException(409, "pay through the payment gateway")
     until = datetime.now(timezone.utc) + timedelta(hours=REVIEW_HOURS)
     try:
         with db() as conn:
@@ -139,47 +145,55 @@ def pending():
                JOIN routes r ON r.id = t.route_id
                JOIN cities cf ON cf.id = r.from_city_id
                JOIN cities ct ON ct.id = r.to_city_id
-               WHERE p.status = 'submitted' ORDER BY p.created_at""").fetchall()
+               WHERE p.status = 'submitted' AND p.method = 'upi' ORDER BY p.created_at""").fetchall()
+
+
+def confirm_booking(conn, booking_id) -> str:
+    """Book the booking's seats and issue the ticket number. Call inside a transaction that has the
+    booking row locked. Usually the seats are still held by this booking; if the hold ran out while
+    the payment waited, the same seats are taken again when nobody else has them. Raises 409 otherwise."""
+    b = conn.execute("SELECT seat_nos, trip_id, from_place_id FROM bookings WHERE id = %s FOR UPDATE",
+                     (booking_id,)).fetchone()
+    if not trip_is_open(conn, b["trip_id"], b["from_place_id"]):
+        raise HTTPException(409, "the bus has left or was stopped. Refund the customer, then reject this payment")
+    got = conn.execute(
+        """UPDATE trip_seats SET status = 'booked', locked_until = NULL, booking_id = %(b)s
+           WHERE trip_id = %(t)s AND seat_no = ANY(%(s)s)
+             AND ((booking_id = %(b)s AND status = 'locked') OR status = 'available'
+                  OR (status = 'locked' AND locked_until < now()))
+           RETURNING seat_no""",
+        {"b": booking_id, "t": b["trip_id"], "s": b["seat_nos"]}).fetchall()
+    if len(got) != len(b["seat_nos"]):
+        raise HTTPException(409, "the seat hold expired and the seats were sold. Refund the customer, then reject this payment")
+    return conn.execute("UPDATE bookings SET status = 'confirmed', pnr = 'HB' || nextval('pnr_seq') "
+                        "WHERE id = %s RETURNING pnr", (booking_id,)).fetchone()["pnr"]
 
 
 @admin_router.post("/{payment_id}/verify")
-def verify(payment_id: str):
+def verify(payment_id: str, actor: dict = Depends(require_admin_key)):
     payment_id = _uid(payment_id)
     with db() as conn:
         with conn.transaction():
-            p = conn.execute("SELECT booking_id, status FROM payments WHERE id = %s FOR UPDATE", (payment_id,)).fetchone()
+            p = conn.execute("SELECT booking_id, status, utr, amount FROM payments WHERE id = %s FOR UPDATE",
+                             (payment_id,)).fetchone()
             if not p or p["status"] != "submitted":
                 raise HTTPException(404, "no payment waiting for verification")
-            b = conn.execute("SELECT seat_nos, trip_id, from_place_id FROM bookings WHERE id = %s FOR UPDATE",
-                             (p["booking_id"],)).fetchone()
-            if not trip_is_open(conn, b["trip_id"], b["from_place_id"]):
-                raise HTTPException(409, "the bus has left or was stopped. Refund the customer, then reject this payment")
-            # Usually the seats are still held by this booking. If the hold ran out while the payment
-            # waited, take the same seats again when nobody else has them.
-            got = conn.execute(
-                """UPDATE trip_seats SET status = 'booked', locked_until = NULL, booking_id = %(b)s
-                   WHERE trip_id = %(t)s AND seat_no = ANY(%(s)s)
-                     AND ((booking_id = %(b)s AND status = 'locked') OR status = 'available'
-                          OR (status = 'locked' AND locked_until < now()))
-                   RETURNING seat_no""",
-                {"b": p["booking_id"], "t": b["trip_id"], "s": b["seat_nos"]}).fetchall()
-            if len(got) != len(b["seat_nos"]):
-                raise HTTPException(409, "the seat hold expired and the seats were sold. Refund the customer, then reject this payment")
+            pnr = confirm_booking(conn, p["booking_id"])
             conn.execute("UPDATE payments SET status = 'verified', decided_at = now() WHERE id = %s", (payment_id,))
-            row = conn.execute("UPDATE bookings SET status = 'confirmed', pnr = 'HB' || nextval('pnr_seq') "
-                               "WHERE id = %s RETURNING pnr", (p["booking_id"],)).fetchone()
-    # TODO: send SMS / WhatsApp ticket here.
-    return {"pnr": row["pnr"]}
+            audit(conn, actor, "payment.verify", pnr, utr=p["utr"], amount=p["amount"])
+    send_ticket(p["booking_id"])
+    return {"pnr": pnr}
 
 
 @admin_router.post("/{payment_id}/reject")
-def reject(payment_id: str, refunded: bool = False):
+def reject(payment_id: str, refunded: bool = False, actor: dict = Depends(require_admin_key)):
     """Close a payment that cannot be confirmed. refunded=true records that the money came in and
     was sent back; otherwise it is recorded as not received."""
     payment_id = _uid(payment_id)
     with db() as conn:
         with conn.transaction():
-            p = conn.execute("SELECT booking_id, status FROM payments WHERE id = %s FOR UPDATE", (payment_id,)).fetchone()
+            p = conn.execute("SELECT booking_id, status, utr, amount FROM payments WHERE id = %s FOR UPDATE",
+                             (payment_id,)).fetchone()
             if not p or p["status"] != "submitted":
                 raise HTTPException(404, "no payment waiting for verification")
             conn.execute("UPDATE payments SET status = %s, decided_at = now() WHERE id = %s",
@@ -187,4 +201,6 @@ def reject(payment_id: str, refunded: bool = False):
             conn.execute("UPDATE bookings SET status = 'expired' WHERE id = %s", (p["booking_id"],))
             conn.execute("UPDATE trip_seats SET status = 'available', locked_until = NULL, booking_id = NULL "
                          "WHERE booking_id = %s AND status = 'locked'", (p["booking_id"],))
+            audit(conn, actor, "payment.refunded" if refunded else "payment.reject", p["utr"],
+                  amount=p["amount"], booking=str(p["booking_id"]))
     return {"ok": True}

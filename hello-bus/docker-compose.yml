@@ -22,9 +22,19 @@ services:
     environment:
       DATABASE_URL: postgresql://hellobus:${POSTGRES_PASSWORD}@db:5432/hellobus
       ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env}
-      UPI_VPA: ${UPI_VPA:?Set UPI_VPA in .env}
+      UPI_VPA: ${UPI_VPA:-}
       UPI_PAYEE_NAME: ${UPI_PAYEE_NAME:-Hello Bus}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      SITE_URL: ${SITE_URL:-http://localhost:8080}
+      PHONEPE_ENV: ${PHONEPE_ENV:-sandbox}
+      PHONEPE_CLIENT_ID: ${PHONEPE_CLIENT_ID:-}
+      PHONEPE_CLIENT_SECRET: ${PHONEPE_CLIENT_SECRET:-}
+      PHONEPE_CLIENT_VERSION: ${PHONEPE_CLIENT_VERSION:-1}
+      PHONEPE_CALLBACK_USERNAME: ${PHONEPE_CALLBACK_USERNAME:-}
+      PHONEPE_CALLBACK_PASSWORD: ${PHONEPE_CALLBACK_PASSWORD:-}
+      REQUIRE_OTP: ${REQUIRE_OTP:-0}
+      OTP_SECRET: ${OTP_SECRET:-}
+      SMS_PROVIDER: ${SMS_PROVIDER:-console}
     ports: ["127.0.0.1:8000:8000"]
   web:
     image: nginx:alpine
